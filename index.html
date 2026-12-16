@@ -244,11 +244,18 @@
   .link-btn:hover{text-decoration:underline;}
 
   .toast{
-    position:fixed;bottom:20px;right:20px;background:var(--surface-3);border:1px solid var(--border);
-    border-left:3px solid var(--in);padding:12px 16px;border-radius:8px;font-size:13px;
-    box-shadow:0 10px 30px rgba(0,0,0,.4);z-index:100;max-width:320px;
+    position:fixed;top:18px;left:50%;transform:translateX(-50%);
+    background:#16a34a;color:#fff;border:none;
+    padding:16px 24px 16px 20px;border-radius:12px;font-size:16px;font-weight:600;line-height:1.35;
+    box-shadow:0 14px 40px rgba(0,0,0,.35);z-index:300;max-width:min(560px, calc(100vw - 40px));
+    display:flex;align-items:center;gap:12px;animation:toast-in .22s ease-out;
   }
-  .toast.err{border-left-color:var(--out);}
+  .toast::before{content:'✓';display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;
+    width:30px;height:30px;border-radius:50%;background:rgba(255,255,255,.22);font-size:18px;font-weight:800;}
+  .toast.err{background:#dc2626;}
+  .toast.err::before{content:'!';}
+  .toast.saliendo{opacity:0;transition:opacity .25s;}
+  @keyframes toast-in{from{opacity:0;transform:translate(-50%, -14px);}to{opacity:1;transform:translate(-50%, 0);}}
   .badge-count{
     background:var(--surface-3);color:var(--text-dim);font-size:10px;font-family:var(--mono);
     padding:1px 6px;border-radius:10px;margin-left:auto;
@@ -281,6 +288,22 @@
   }
 
 
+  .sync-pill{display:none;position:fixed;bottom:20px;right:20px;z-index:200;background:var(--brand);color:#fff;border:none;border-radius:20px;padding:8px 16px;font-size:12.5px;box-shadow:0 6px 20px rgba(0,0,0,.3);cursor:pointer;}
+  .sync-pill b{text-decoration:underline;}
+  .hi-tabla tr.hi-doc{cursor:pointer;}
+  .hi-tabla td.mono, .hi-sub td.mono, #content td.mono{white-space:nowrap;}
+  .hi-tabla tr.hi-doc:hover td{background:var(--surface-2);}
+  .hi-tabla tr.hi-doc.abierto td{background:var(--surface-2);border-bottom-color:transparent;}
+  .hi-tabla tr.hi-detalle > td{background:var(--surface-2);padding-top:4px;padding-bottom:14px;}
+  .hi-sub{width:100%;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface);}
+  .hi-sub th{font-size:10.5px;}
+  .hi-sub td{vertical-align:top;}
+  .series-desp summary{cursor:pointer;color:var(--brand);font-weight:600;white-space:nowrap;list-style:none;}
+  .series-desp summary::-webkit-details-marker{display:none;}
+  .series-desp summary::before{content:'▸ ';}
+  .series-desp[open] summary::before{content:'▾ ';}
+  .series-desp .series-lista{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;max-width:320px;}
+  .series-desp .serial-chip{font-size:11px;}
   /* ---------- TEMA CLARO (blanco) ---------- */
   html[data-tema="claro"]{
     color-scheme: light;
@@ -318,7 +341,7 @@
   html[data-tema="claro"] .tag.bodega-r{background:#ede9fe;color:#6d28d9;}
   html[data-tema="claro"] .tag.bodega-c{background:#dcfce7;color:#15803d;}
   html[data-tema="claro"] .modal-overlay{background:rgba(15,27,45,.45);}
-  html[data-tema="claro"] .toast{box-shadow:0 10px 30px rgba(3,34,87,.15);}
+  html[data-tema="claro"] .toast{box-shadow:0 14px 40px rgba(3,34,87,.25);}
   html[data-tema="claro"] .motivo-baja{color:#b91c1c !important;}
   html[data-tema="claro"] .sidebar{background:#ffffff;}
   .tema-toggle{display:flex;gap:4px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:3px;margin-bottom:8px;}
@@ -440,6 +463,7 @@ const KEYS = {
   movimientos: 'inv:movimientos',
   categorias: 'inv:categorias',
   notas: 'inv:notas',
+  eliminados: 'inv:movimientos_eliminados',
   empresa: 'inv:empresa',
 };
 
@@ -518,6 +542,7 @@ let state = {
   newVariante: {}, // itemId -> {sku, descripcion}
   // usuarios UI
   newUser: { username: '', password: '', nombre: '', role: 'operador' },
+  seriesAbiertas: new Set(),
   // notas de venta
   notas: [],
   empresa: null,
@@ -558,7 +583,226 @@ function uid(prefix){
 }
 function parseSeries(text){
   if(!text) return [];
-  return text.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
+  return text.split(/[\n,;\t]+/).map(s=>s.trim()).filter(Boolean);
+}
+/* Analiza las series que se van a ingresar:
+   - repetidas: la misma serie escrita dos veces en la lista
+   - ingresadas: ya existen en el sistema (en stock o vendidas) → no se pueden ingresar
+   - bajas: fueron dadas de baja → se pueden reingresar indicando un motivo */
+function analizarSeries(series){
+  const estado = serialesEstado();
+  const vistos = new Set();
+  const out = { repetidas: [], ingresadas: [], bajas: [] };
+  for(const s of series){
+    const key = s.toLowerCase();
+    if(vistos.has(key)){ out.repetidas.push(s); continue; }
+    vistos.add(key);
+    const e = estado[key];
+    if(!e) continue;
+    const ultimo = state.movimientos.filter(m => (m.numerosSerie||[]).some(x => x.toLowerCase() === key))
+      .sort((a,b) => new Date(b.registradoEn) - new Date(a.registradoEn))[0];
+    if(e.estado === 'baja') out.bajas.push({ serial: s, doc: ultimo ? ultimo.docNumero : '', fecha: ultimo ? ultimo.fecha : '', motivo: ultimo ? (ultimo.motivo || '') : '' });
+    else {
+      const ing = state.movimientos.filter(m => m.tipo === 'ingreso' && (m.numerosSerie||[]).some(x => x.toLowerCase() === key))
+        .sort((a,b) => new Date(b.registradoEn) - new Date(a.registradoEn))[0];
+      const v = findVariante(e.varianteId);
+      out.ingresadas.push({ serial: s, doc: ing ? ing.docNumero : '', estado: e.estado, bodega: e.bodega, sku: v ? v.sku : '' });
+    }
+  }
+  return out;
+}
+function textoSerieIngresada(x){
+  const donde = x.estado === 'en_stock' ? `está en stock en ${x.bodega}` : x.estado === 'salido' ? 'ya salió (vendida)' : x.estado;
+  return `La serie ${x.serial} ya fue ingresada${x.doc ? ' (' + x.doc + (x.sku ? ', ' + x.sku : '') + ')' : ''} y ${donde}. No se puede ingresar de nuevo.`;
+}
+/* Ventana para pedir el motivo de reingreso de series dadas de baja (sin redibujar el formulario) */
+function pedirMotivoReingreso(bajas){
+  return new Promise(resolve => {
+    const ov = document.createElement('div');
+    ov.className = 'modal-overlay';
+    ov.id = 'reingreso-overlay';
+    ov.innerHTML = `
+      <div class="modal">
+        <div class="modal-head"><div class="modal-title">Reingresar serie dada de baja</div><button class="modal-close" data-r="cancelar">✕</button></div>
+        <div class="modal-body">
+          <div style="font-size:13px;color:var(--text-dim);">${bajas.length === 1 ? 'Esta serie fue dada de baja' : 'Estas series fueron dadas de baja'} anteriormente:</div>
+          <div class="history-list">${bajas.map(b => `<div class="history-item"><b class="mono">${esc(b.serial)}</b> — baja ${esc(b.doc||'')} ${b.fecha ? 'del ' + esc(b.fecha) : ''}${b.motivo ? ' · motivo: ' + esc(b.motivo) : ''}</div>`).join('')}</div>
+          <div class="field">
+            <label>Motivo del reingreso <span style="color:var(--out);">*</span></label>
+            <textarea id="reingreso-motivo" rows="3" placeholder="Ej: el equipo fue reparado y vuelve a la venta…" style="width:100%;"></textarea>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-r="cancelar">Cancelar</button>
+          <button class="btn btn-primary" data-r="ok">Reingresar</button>
+        </div>
+      </div>`;
+    document.body.appendChild(ov);
+    const ta = ov.querySelector('#reingreso-motivo');
+    setTimeout(() => ta.focus(), 30);
+    const cerrar = (val) => { ov.remove(); resolve(val); };
+    ov.querySelectorAll('[data-r="cancelar"]').forEach(b => b.onclick = () => cerrar(null));
+    ov.querySelector('[data-r="ok"]').onclick = () => {
+      const t = ta.value.trim();
+      if(t.length < 3){ ta.style.borderColor = 'var(--out)'; ta.placeholder = 'Escribe el motivo del reingreso para continuar'; ta.focus(); return; }
+      cerrar(t);
+    };
+  });
+}
+/* Valida series antes de un ingreso. Devuelve null si hay que cancelar, o { motivoReingreso, bajas } */
+async function validarSeriesIngreso(series){
+  await refrescarDatos(); // incluir lo que ingresaron otros computadores
+  const an = analizarSeries(series);
+  if(an.repetidas.length){ showToast(`La serie ${an.repetidas[0]} está escrita dos veces en la lista.`, true); return null; }
+  if(an.ingresadas.length){ showToast(textoSerieIngresada(an.ingresadas[0]), true); return null; }
+  if(an.bajas.length){
+    const motivo = await pedirMotivoReingreso(an.bajas);
+    if(motivo === null) return null;
+    return { motivoReingreso: motivo, bajas: an.bajas };
+  }
+  return { motivoReingreso: '', bajas: [] };
+}
+/* Celda de series: si hay más de una se muestra como desplegable */
+/* ---------- ELIMINAR MOVIMIENTOS ----------
+   Como el stock se calcula a partir de los movimientos, al eliminar uno:
+   - ingreso: sus series / unidades desaparecen del stock
+   - salida o baja: las series / unidades vuelven al stock de esa bodega
+   - traslado: vuelven a la bodega de origen
+   Antes se revisa que no haya movimientos posteriores que dependan de él. */
+function efectoEliminar(m){
+  const v = findVariante(m.varianteId);
+  const prod = v ? `${v.itemNombre} (${v.sku})` : 'producto';
+  const series = m.numerosSerie || [];
+  const sinSerie = Math.max(0, (Number(m.cantidad)||0) - series.length);
+  const que = [series.length ? `${series.length} serie(s): ${series.join(', ')}` : '', sinSerie ? `${sinSerie} unidad(es) sin serie` : ''].filter(Boolean).join(' y ');
+  if(m.tipo === 'ingreso') return `Se quitará del stock de ${m.bodega}: ${que} de ${prod}. Esas series quedarán libres para ingresarse de nuevo.`;
+  if(m.tipo === 'salida') return `Volverá al stock de ${m.bodega}: ${que} de ${prod}.`;
+  if(m.tipo === 'baja') return `Volverá al stock de ${m.bodega}: ${que} de ${prod}.`;
+  if(m.tipo === 'traslado') return `Volverá a ${m.bodegaOrigen} (se quita de ${m.bodegaDestino}): ${que} de ${prod}.`;
+  return '';
+}
+function problemasParaEliminar(m){
+  if(m.notaId){
+    const nt = state.notas.find(n => n.id === m.notaId);
+    return `Esta salida pertenece al comprobante de garantía ${nt ? 'N° ' + numeroNotaStr(nt.numero) : (m.factura||'')}. Para devolver el producto al stock, anula el comprobante en "Comprobante de garantía".`;
+  }
+  const t = new Date(m.registradoEn).getTime() || 0;
+  // series: no debe haber movimientos posteriores con esas series
+  const setSeries = new Set((m.numerosSerie||[]).map(x => x.toLowerCase()));
+  if(setSeries.size){
+    const posteriores = state.movimientos.filter(o => o.id !== m.id && (new Date(o.registradoEn).getTime() || 0) > t &&
+      (o.numerosSerie||[]).some(x => setSeries.has(x.toLowerCase())));
+    if(posteriores.length){
+      const o = posteriores[0];
+      const ser = (o.numerosSerie||[]).find(x => setSeries.has(x.toLowerCase()));
+      return `La serie ${ser} tiene un movimiento posterior (${o.docNumero || o.tipo}, ${o.tipo} del ${o.fecha}). Elimina primero ese movimiento.`;
+    }
+  }
+  // unidades sin serie: el stock no puede quedar negativo
+  const sinSerie = Math.max(0, (Number(m.cantidad)||0) - (m.numerosSerie||[]).length);
+  if(sinSerie > 0){
+    const bodega = m.tipo === 'ingreso' ? m.bodega : m.tipo === 'traslado' ? m.bodegaDestino : null;
+    if(bodega){
+      const quedaria = stockGranel(m.varianteId, bodega, serialesEstado()) - sinSerie;
+      if(quedaria < 0){
+        const v = findVariante(m.varianteId);
+        return `No se puede eliminar: algunas de esas unidades sin serie de ${v ? v.sku : 'este producto'} ya salieron de ${bodega} (el stock quedaría en ${quedaria}). Elimina primero esas salidas.`;
+      }
+    }
+  }
+  return null;
+}
+function pedirConfirmacionEliminar(m){
+  return new Promise(resolve => {
+    const v = findVariante(m.varianteId);
+    const ov = document.createElement('div');
+    ov.className = 'modal-overlay';
+    ov.id = 'eliminar-overlay';
+    ov.innerHTML = `
+      <div class="modal">
+        <div class="modal-head"><div class="modal-title">Eliminar movimiento ${esc(m.docNumero||'')}</div><button class="modal-close" data-r="cancelar">✕</button></div>
+        <div class="modal-body">
+          <div style="font-size:13px;">
+            <span class="tag ${m.tipo}">${esc(m.tipo)}</span> &nbsp;<b>${esc(v ? v.itemNombre : '—')}</b> <span class="mono" style="color:var(--text-faint)">${esc(v ? v.sku : '')}</span>
+            · ${esc(m.fecha)} · cantidad ${m.cantidad}
+          </div>
+          <div style="background:var(--surface-2);border:1px solid var(--border);border-left:3px solid var(--warn);border-radius:6px;padding:10px 12px;font-size:13px;">${esc(efectoEliminar(m))}</div>
+          <div class="field">
+            <label>Motivo de la eliminación <span style="color:var(--out);">*</span></label>
+            <textarea id="eliminar-motivo" rows="3" placeholder="Ej: ingreso duplicado por error, salida registrada al equipo equivocado…" style="width:100%;"></textarea>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-faint);">El movimiento eliminado queda guardado en un registro aparte, con quién lo eliminó y por qué.</div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-r="cancelar">Cancelar</button>
+          <button class="btn btn-out" data-r="ok">Eliminar movimiento</button>
+        </div>
+      </div>`;
+    document.body.appendChild(ov);
+    const ta = ov.querySelector('#eliminar-motivo');
+    setTimeout(() => ta.focus(), 30);
+    const cerrar = (val) => { ov.remove(); resolve(val); };
+    ov.querySelectorAll('[data-r="cancelar"]').forEach(b => b.onclick = () => cerrar(null));
+    ov.querySelector('[data-r="ok"]').onclick = () => {
+      const t = ta.value.trim();
+      if(t.length < 3){ ta.style.borderColor = 'var(--out)'; ta.placeholder = 'Escribe el motivo para poder eliminar'; ta.focus(); return; }
+      cerrar(t);
+    };
+  });
+}
+async function eliminarMovimiento(id){
+  if(state.currentUser.role !== 'admin'){ showToast('Solo el administrador puede eliminar movimientos.', true); return; }
+  await refrescarDatos();
+  const m = state.movimientos.find(x => x.id === id);
+  if(!m){ showToast('Ese movimiento ya no existe (quizás otro computador lo eliminó).', true); render(); return; }
+  const prob = problemasParaEliminar(m);
+  if(prob){ showToast(prob, true); return; }
+  const motivo = await pedirConfirmacionEliminar(m);
+  if(motivo === null) return;
+  // volver a revisar por si otro computador registró algo mientras se escribía el motivo
+  await refrescarDatos();
+  const actual = state.movimientos.find(x => x.id === id);
+  if(!actual){ showToast('Ese movimiento ya fue eliminado.', true); render(); return; }
+  const prob2 = problemasParaEliminar(actual);
+  if(prob2){ showToast(prob2, true); return; }
+  const efecto = efectoEliminar(actual);
+  state.movimientos = state.movimientos.filter(x => x.id !== id);
+  await guardarLista(KEYS.movimientos, 'movimientos');
+  // registro de auditoría
+  try{
+    const reg = await storageGet(KEYS.eliminados, []) || [];
+    reg.unshift({ movimiento: actual, eliminadoEn: new Date().toISOString(), eliminadoPor: state.currentUser.username, motivo });
+    await storageSet(KEYS.eliminados, reg.slice(0, 2000));
+  }catch(e){ console.warn('[Eliminados]', e); }
+  if(state.seriesAbiertas) state.seriesAbiertas.delete(id);
+  const hecho = actual.tipo === 'ingreso' ? `Se quitó del stock de ${actual.bodega}`
+    : actual.tipo === 'traslado' ? `Volvió a ${actual.bodegaOrigen}`
+    : `Volvió al stock de ${actual.bodega}`;
+  showToast(`Movimiento ${actual.docNumero || ''} eliminado. ${hecho}.`);
+}
+
+function notaConReingreso(notas, val){
+  if(!val || !val.bajas.length) return notas;
+  const txt = `Reingreso de serie dada de baja (${val.bajas.map(b=>b.serial).join(', ')}): ${val.motivoReingreso}`;
+  return notas ? `${notas} — ${txt}` : txt;
+}
+function celdaSeries(m, estilo){
+  const lista = m.numerosSerie || [];
+  if(lista.length === 0) return `<td class="mono" style="${estilo||''}">—</td>`;
+  if(lista.length === 1) return `<td class="mono" style="${estilo||''}">${esc(lista[0])}</td>`;
+  const abierta = state.seriesAbiertas && state.seriesAbiertas.has(m.id);
+  return `<td class="mono" style="${estilo||''}">
+    <details class="series-desp" data-series-mov="${m.id}" ${abierta ? 'open' : ''}>
+      <summary>${lista.length} series</summary>
+      <div class="series-lista">${lista.map(x => `<span class="serial-chip">${esc(x)}</span>`).join('')}</div>
+    </details></td>`;
+}
+function bindSeriesDesplegables(){
+  if(!state.seriesAbiertas) state.seriesAbiertas = new Set();
+  document.querySelectorAll('details[data-series-mov]').forEach(d => d.addEventListener('toggle', () => {
+    const id = d.getAttribute('data-series-mov');
+    if(d.open) state.seriesAbiertas.add(id); else state.seriesAbiertas.delete(id);
+  }));
 }
 
 /* Un número de serie NUNCA debe registrarse dos veces en un ingreso,
@@ -654,18 +898,28 @@ async function loadAll(){
   state.newItem.tipo = state.categorias[0] || '';
 
   state.movimientos = await storageGet(KEYS.movimientos, []);
+  marcarBase(KEYS.movimientos, state.movimientos);
   await asignarDocumentosFaltantes();
   state.notas = await storageGet(KEYS.notas, []) || [];
+  marcarBase(KEYS.notas, state.notas);
   state.empresa = normalizarEmpresa(await storageGet(KEYS.empresa, null));
   state.nota = nuevaNotaDraft();
   state.loaded = true;
   render();
+  suscribirTiempoReal();
 }
 
+let TOAST_TIMER = null;
 function showToast(msg, isErr){
   state.toast = { msg, isErr };
   render();
-  setTimeout(()=>{ state.toast = null; render(); }, 3200);
+  clearTimeout(TOAST_TIMER);
+  // al ocultarse solo se quita el mensaje: no se redibuja la pantalla (no interrumpe lo que se escribe)
+  TOAST_TIMER = setTimeout(()=>{
+    state.toast = null;
+    const t = document.querySelector('#root .toast');
+    if(t){ t.classList.add('saliendo'); setTimeout(()=>{ if(!state.toast && t.parentNode) t.remove(); }, 250); }
+  }, isErr ? 6000 : 4500);
 }
 
 /* ---------------- data helpers ---------------- */
@@ -677,6 +931,35 @@ function datalistOpcionesNombres(){
   const opts = new Set();
   vs.forEach(v => { opts.add(v.itemNombre); opts.add(v.sku); });
   return [...opts].map(o => `<option value="${o}"></option>`).join('');
+}
+function etiquetaVariante(v){
+  if(!v) return '';
+  return `${v.itemNombre}${v.descripcion ? ' — ' + v.descripcion : ''} (${v.sku})`;
+}
+/* Revisa si se puede cambiar el producto de un ingreso sin descuadrar el stock */
+function validarCambioProducto(m, nuevaVarianteId, series){
+  if(!nuevaVarianteId || nuevaVarianteId === m.varianteId) return { ok: true, vinculados: [] };
+  if(!findVariante(nuevaVarianteId)) return { ok: false, msg: 'El producto elegido no existe.' };
+  const setSeries = new Set((series||[]).map(x => x.toLowerCase()));
+  const vinculados = [];
+  for(const o of state.movimientos){
+    if(o.id === m.id || !(o.numerosSerie||[]).length) continue;
+    const propias = o.numerosSerie.filter(x => setSeries.has(x.toLowerCase()));
+    if(propias.length === 0) continue;
+    if(propias.length !== o.numerosSerie.length || o.varianteId !== m.varianteId){
+      return { ok: false, msg: `El equipo S/N ${propias[0]} aparece en ${o.docNumero||'otro movimiento'} junto con equipos de otro ingreso. Corrige ese movimiento primero.` };
+    }
+    vinculados.push(o);
+  }
+  const unidadesSinSerie = Math.max(0, (Number(m.cantidad)||0) - (m.numerosSerie||[]).length);
+  if(unidadesSinSerie > 0 && m.bodega){
+    const quedaria = stockGranel(m.varianteId, m.bodega, serialesEstado()) - unidadesSinSerie;
+    if(quedaria < 0){
+      const vv = findVariante(m.varianteId);
+      return { ok: false, msg: `No se puede cambiar: algunas unidades sin serie de ${vv ? vv.sku : 'este producto'} ya salieron de ${m.bodega} (el stock quedaría en ${quedaria}). Corrige primero esas salidas.` };
+    }
+  }
+  return { ok: true, vinculados };
 }
 function etiquetaItem(i){
   const repetido = state.catalogo.filter(x => x.nombre === i.nombre && x.tipo === i.tipo).length > 1;
@@ -877,8 +1160,25 @@ function bindCamposFinancierosYSerie(prefix){
   if(ivaEl) ivaEl.addEventListener('change', refrescar);
   if(modoEl) modoEl.addEventListener('change', refrescar);
   if(sinSerieEl && seriesEl){
-    sinSerieEl.addEventListener('change', () => { seriesEl.disabled = sinSerieEl.checked; if(sinSerieEl.checked) seriesEl.value=''; });
+    sinSerieEl.addEventListener('change', () => { seriesEl.disabled = sinSerieEl.checked; if(sinSerieEl.checked) seriesEl.value=''; revisarSeries(); });
   }
+  // contador de series, aviso de repetidas / ya ingresadas / dadas de baja y cantidad automática
+  const cantEl = document.getElementById(prefix.startsWith('scan-') ? `scan-cant-${prefix.slice(5)}` : `manual-cant-${prefix.slice(7)}`);
+  const infoEl = document.getElementById(`${prefix}-series-info`);
+  function revisarSeries(){
+    if(!seriesEl || !infoEl) return;
+    const series = parseSeries(seriesEl.value);
+    if(series.length === 0){ infoEl.innerHTML = '(Es obligatorio ingresar el número de serie)'; infoEl.style.color = 'var(--text-faint)'; return; }
+    if(cantEl && cantEl.value != series.length){ cantEl.value = series.length; cantEl.dispatchEvent(new Event('input')); }
+    const an = analizarSeries(series);
+    const partes = [`<b style="color:var(--text)">${series.length} serie${series.length===1?'':'s'}</b> · cantidad: ${series.length}`];
+    an.repetidas.forEach(x => partes.push(`<span style="color:var(--out)">✗ ${esc(x)} está repetida en la lista</span>`));
+    an.ingresadas.forEach(x => partes.push(`<span style="color:var(--out)">✗ ${esc(textoSerieIngresada(x))}</span>`));
+    an.bajas.forEach(x => partes.push(`<span style="color:var(--warn)">↺ ${esc(x.serial)} fue dada de baja${x.doc?' ('+esc(x.doc)+')':''}: se pedirá un motivo para reingresarla</span>`));
+    infoEl.innerHTML = partes.join('<br>');
+    infoEl.style.color = 'var(--text-dim)';
+  }
+  if(seriesEl){ seriesEl.addEventListener('input', revisarSeries); revisarSeries(); }
   refrescar();
 }
 
@@ -896,13 +1196,182 @@ function calcularValores(modoValor, valorInput, cantidad, iva){
   return { valorUnitario, valorTotal };
 }
 
+/* ---------------------------------------------------------
+   SINCRONIZACIÓN SEGURA ENTRE VARIOS COMPUTADORES
+   Antes, cada guardado sobrescribía la lista completa con la copia
+   local cargada al iniciar sesión, y podía borrar movimientos que
+   otro computador había registrado mientras tanto. Ahora cada guardado
+   relee la lista de Supabase y aplica solo los cambios hechos aquí
+   (nuevos, editados o eliminados).
+   --------------------------------------------------------- */
+const SYNC_BASE = {};
+let SYNC_VER = 0;
+const SYNC_ORDEN = { 'inv:movimientos': 'registradoEn', 'inv:notas': 'registradaEn' };
+function marcarBase(key, arr){ SYNC_BASE[key] = new Map((arr || []).map(x => [x.id, canon(x)])); }
+async function guardarLista(key, campo){
+  SYNC_VER++;
+  const local = state[campo] || [];
+  const base = SYNC_BASE[key] || new Map();
+  const idsLocales = new Set(local.map(x => x.id));
+  const cambiados = new Map(local.filter(x => base.get(x.id) !== canon(x)).map(x => [x.id, x]));
+  const borrados = new Set([...base.keys()].filter(id => !idsLocales.has(id)));
+  let resultado = local;
+  const remoto = await storageGet(key, null);
+  if(Array.isArray(remoto)){
+    const idsRemotos = new Set(remoto.map(x => x.id));
+    resultado = remoto.filter(x => !borrados.has(x.id)).map(x => cambiados.get(x.id) || x);
+    for(const [id, x] of cambiados){ if(!idsRemotos.has(id)) resultado.push(x); }
+    const campoFecha = SYNC_ORDEN[key];
+    if(campoFecha) resultado.sort((a, b) => (new Date(b[campoFecha]).getTime() || 0) - (new Date(a[campoFecha]).getTime() || 0));
+  }
+  state[campo] = resultado;
+  await storageSet(key, resultado);
+  marcarBase(key, resultado);
+  SYNC_VER++;
+}
+/* JSON con las claves ordenadas: Supabase reordena las claves al guardar,
+   así se comparan contenidos y no el orden en que vienen escritos */
+function canon(v){
+  if(Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
+  if(v && typeof v === 'object') return '{' + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+  return JSON.stringify(v === undefined ? null : v);
+}
+function listasDistintas(a, b){
+  a = a || []; b = b || [];
+  if(a.length !== b.length) return true;
+  const mb = new Map(b.map(x => [x && x.id, canon(x)]));
+  return a.some(x => mb.get(x && x.id) !== canon(x));
+}
+
+/* Trae de Supabase lo último que registraron otros computadores.
+   Devuelve { cambio: true } si llegó algo nuevo. */
+async function refrescarDatos(opts){
+  const ver = SYNC_VER;
+  const conCatalogo = !!(opts && opts.catalogo);
+  const [movs, notas, cat] = await Promise.all([
+    storageGet(KEYS.movimientos, null), storageGet(KEYS.notas, null),
+    conCatalogo ? storageGet(KEYS.catalogo, null) : Promise.resolve(null),
+  ]);
+  if(ver !== SYNC_VER) return { cambio: false }; // hubo un guardado mientras tanto: se descarta esta lectura
+  let cambio = false;
+  if(Array.isArray(movs)){ if(listasDistintas(movs, state.movimientos)) cambio = true; state.movimientos = movs; marcarBase(KEYS.movimientos, movs); }
+  if(Array.isArray(notas)){ if(listasDistintas(notas, state.notas)) cambio = true; state.notas = notas; marcarBase(KEYS.notas, notas); }
+  if(Array.isArray(cat) && canon(cat) !== canon(state.catalogo)){ state.catalogo = cat; cambio = true; }
+  return { cambio };
+}
+
+/* ---------- Actualización automática de la pantalla ---------- */
+/* Revisión liviana: solo pide el movimiento y el comprobante más recientes */
+async function leerCabezas(){
+  try{
+    const sb = getSupabase();
+    const { data, error } = await sb.from('app_storage').select('key, cabeza:value->0').in('key', [KEYS.movimientos, KEYS.notas]);
+    if(error || !Array.isArray(data)) return null;
+    const out = { movimientos: undefined, notas: undefined };
+    data.forEach(r => { const id = r.cabeza && r.cabeza.id; if(r.key === KEYS.movimientos) out.movimientos = id; else out.notas = id; });
+    return out;
+  }catch(e){ return null; }
+}
+function formularioSucio(){
+  const cont = document.getElementById('content');
+  if(!cont) return false;
+  for(const el of cont.querySelectorAll('input, textarea, select')){
+    if(el.tagName === 'SELECT'){
+      if(el.multiple){ if([...el.options].some(o => o.selected !== o.defaultSelected)) return true; continue; }
+      let porDefecto = [...el.options].findIndex(o => o.defaultSelected);
+      if(porDefecto < 0) porDefecto = el.options.length ? 0 : -1;
+      if(el.selectedIndex !== porDefecto) return true;
+    }
+    else if(el.type === 'checkbox' || el.type === 'radio'){ if(el.checked !== el.defaultChecked) return true; }
+    else if(el.value !== el.defaultValue) return true;
+  }
+  return false;
+}
+function puedeRefrescarPantalla(){
+  const act = document.activeElement;
+  // el buscador de "Nuevo comprobante" se vuelve a enfocar solo al redibujar, así que no bloquea si está vacío
+  const buscadorVacio = act && act.id === 'nv-busqueda' && !act.value;
+  if(!buscadorVacio && act && act.matches && act.matches('input, textarea, select') && act.closest('#root')) return false;
+  if(state.editingMov || state.editingVariante || state.notaVer || state.anularNota) return false;
+  if(document.getElementById('reingreso-overlay') || document.getElementById('eliminar-overlay')) return false;
+  if(formularioSucio()) return false;
+  return true;
+}
+function mostrarAvisoCambios(mostrar){
+  let pill = document.getElementById('sync-pill');
+  if(!pill){
+    pill = document.createElement('button');
+    pill.id = 'sync-pill';
+    pill.className = 'sync-pill';
+    pill.innerHTML = '↻ Hay cambios nuevos de otro computador · <b>Actualizar</b>';
+    pill.onclick = () => {
+      if(formularioSucio() && !window.confirm('Tienes datos escritos en este formulario que todavía no se guardaron. Si actualizas ahora, se borrarán. ¿Actualizar igual?')) return;
+      renderConservandoScroll();
+    };
+    document.body.appendChild(pill);
+  }
+  pill.style.display = mostrar ? 'block' : 'none';
+}
+function renderConservandoScroll(){
+  const c = document.getElementById('content');
+  const y = c ? c.scrollTop : 0;
+  render();
+  const c2 = document.getElementById('content');
+  if(c2) c2.scrollTop = y;
+}
+let REVISION_COMPLETA = 0, REVISANDO = false;
+async function revisarCambiosRemotos(forzar){
+  if(REVISANDO || !state.currentUser || !state.loaded || document.visibilityState !== 'visible') return;
+  REVISANDO = true;
+  try{
+    let completa = forzar || (Date.now() - REVISION_COMPLETA > 60000);
+    if(!completa){
+      const cab = await leerCabezas();
+      if(cab === null) completa = Date.now() - REVISION_COMPLETA > 20000;
+      else if(cab.movimientos !== (state.movimientos[0] || {}).id || cab.notas !== (state.notas[0] || {}).id) completa = true;
+    }
+    if(!completa) return;
+    REVISION_COMPLETA = Date.now();
+    const r = await refrescarDatos({ catalogo: true });
+    if(r.cambio){
+      if(puedeRefrescarPantalla()) renderConservandoScroll();
+      else mostrarAvisoCambios(true);
+    }
+  }catch(e){ console.warn('[Sync]', e); }
+  finally{ REVISANDO = false; }
+}
+setInterval(() => revisarCambiosRemotos(false), 8000);
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') revisarCambiosRemotos(true); });
+window.addEventListener('focus', () => revisarCambiosRemotos(true));
+
+/* Aviso instantáneo de Supabase (Realtime). Si no está activado en el
+   proyecto, simplemente no llega nada y queda la revisión cada 8 segundos. */
+let TIEMPO_REAL = null, TIEMPO_REAL_T = null;
+function suscribirTiempoReal(){
+  try{
+    const sb = getSupabase();
+    if(TIEMPO_REAL || !sb || !sb.channel) return;
+    TIEMPO_REAL = sb.channel('cm-cambios')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'app_storage' }, () => {
+        clearTimeout(TIEMPO_REAL_T);
+        TIEMPO_REAL_T = setTimeout(() => revisarCambiosRemotos(true), 500);
+      })
+      .subscribe();
+  }catch(e){ console.warn('[Realtime]', e); }
+}
+
 /* Número de documento automático por tipo de movimiento.
    Todos los movimientos de una misma operación comparten el mismo número. */
 const DOC_PREFIJOS = { ingreso: 'ING', salida: 'SAL', traslado: 'TRA', baja: 'BAJ' };
-function siguienteDoc(tipo){
+/* Igual que siguienteDoc, pero consultando antes lo último guardado en Supabase */
+async function siguienteDocFresco(tipo){
+  const remoto = await storageGet(KEYS.movimientos, null);
+  return siguienteDoc(tipo, Array.isArray(remoto) ? remoto : []);
+}
+function siguienteDoc(tipo, extra){
   const pre = DOC_PREFIJOS[tipo] || 'MOV';
   let max = 0;
-  for(const m of state.movimientos){
+  for(const m of state.movimientos.concat(extra || [])){
     if(m.docNumero && m.docNumero.startsWith(pre + '-')){
       const n = parseInt(m.docNumero.slice(pre.length + 1), 10);
       if(n > max) max = n;
@@ -938,13 +1407,14 @@ async function asignarDocumentosFaltantes(){
     }
     previo = m;
   }
-  await storageSet(KEYS.movimientos, state.movimientos);
+  await guardarLista(KEYS.movimientos, 'movimientos');
 }
 
 async function registrarMovimiento(m){
+  const docNumero = m.docNumero || await siguienteDocFresco(m.tipo);
   const mov = {
     id: uid('m'),
-    docNumero: m.docNumero || siguienteDoc(m.tipo),
+    docNumero,
     varianteId: m.varianteId,
     tipo: m.tipo,
     cantidad: Number(m.cantidad),
@@ -959,6 +1429,7 @@ async function registrarMovimiento(m){
     historial: [],
   };
   if(m.usuario) mov.usuario = m.usuario;
+  if(m.motivoReingreso){ mov.motivoReingreso = m.motivoReingreso; mov.reingresoDeBaja = m.reingresoDeBaja || []; }
   if(m.tipo === 'traslado'){
     mov.bodegaOrigen = m.bodegaOrigen;
     mov.bodegaDestino = m.bodegaDestino;
@@ -968,6 +1439,7 @@ async function registrarMovimiento(m){
   if(m.tipo === 'ingreso'){
     mov.proveedor = m.proveedor || '';
     mov.iva = m.iva || 'no';
+    if(m.factura) mov.factura = m.factura;
   }
   if(m.tipo === 'ingreso' || m.tipo === 'salida' || m.tipo === 'baja'){
     mov.valorUnitario = (m.valorUnitario!=null && m.valorUnitario!=='') ? Number(m.valorUnitario) : null;
@@ -983,13 +1455,14 @@ async function registrarMovimiento(m){
   }
   if(m.notaId) mov.notaId = m.notaId;
   state.movimientos = [mov, ...state.movimientos];
-  await storageSet(KEYS.movimientos, state.movimientos);
+  await guardarLista(KEYS.movimientos, 'movimientos');
   return mov.docNumero;
 }
 
 /* ---------------- render root ---------------- */
 function render(){
   const root = document.getElementById('root');
+  mostrarAvisoCambios(false);
   if(!state.loaded){
     root.innerHTML = `<div class="login-wrap"><div style="color:var(--text-dim);font-family:var(--mono);font-size:13px;">Cargando datos…</div></div>`;
     return;
@@ -1084,10 +1557,11 @@ const NAV_ITEMS = [
   { id:'baja', label:'Baja', icon:'⊘', roles:['admin'] },
   { id:'stock', label:'Stock', icon:'▣', roles:['admin','operador'] },
   { id:'movimientos', label:'Movimientos', icon:'≡', roles:['admin','operador'] },
+  { id:'compras', label:'Historial de ingresos', icon:'☷', roles:['admin'] },
   { id:'catalogo', label:'Producto', icon:'◧', roles:['admin'] },
   { id:'usuarios', label:'Usuarios', icon:'☺', roles:['admin'] },
 ];
-const ADMIN_ONLY_VIEWS = ['dashboard','ingreso','salida','traslados','baja','catalogo','usuarios'];
+const ADMIN_ONLY_VIEWS = ['dashboard','ingreso','salida','traslados','baja','catalogo','usuarios','compras'];
 
 function renderShell(){
   const u = state.currentUser;
@@ -1101,7 +1575,7 @@ function renderShell(){
   const titles = {
     dashboard:'Panel general', ingreso:'Ingreso de mercadería', salida:'Salida de mercadería',
     traslados:'Traslado entre bodegas', notas:'Comprobante de garantía', baja:'Baja de inventario',
-    stock:'Consulta de stock', movimientos:'Historial de movimientos', catalogo:'Producto',
+    stock:'Consulta de stock', movimientos:'Historial de movimientos', compras:'Historial de ingresos', catalogo:'Producto',
     usuarios:'Gestión de usuarios',
   };
 
@@ -1149,13 +1623,22 @@ function renderView(){
   }
   switch(state.view){
     case 'dashboard': return renderDashboard();
-    case 'ingreso': return renderMovForm('ingreso');
+    case 'ingreso': {
+      if(!state.ingresoVarios) state.ingresoVarios = nuevoIngresoVarios();
+      const modo = state.ingresoModo || 'uno';
+      const pestanas = `<div class="nv-tabs">
+        <button class="nv-tab ${modo==='uno'?'active':''}" data-ingreso-modo="uno">Un producto</button>
+        <button class="nv-tab ${modo==='varios'?'active':''}" data-ingreso-modo="varios">Varios productos (una factura)${state.ingresoVarios.lineas.length ? ` <span class="badge-count">${state.ingresoVarios.lineas.length}</span>` : ''}</button>
+      </div>`;
+      return pestanas + (modo === 'varios' ? renderIngresoVarios() : renderMovForm('ingreso')) + renderUltimosIngresos();
+    }
     case 'salida': return renderSalida();
     case 'notas': return renderNotas();
     case 'traslados': return renderTraslados();
     case 'baja': return renderBaja();
     case 'stock': return renderStock();
     case 'movimientos': return renderMovimientos();
+    case 'compras': return renderHistorialIngresos();
     case 'catalogo': return renderCatalogo();
     case 'usuarios': return state.currentUser.role==='admin' ? renderUsuarios() : renderNoPermiso();
     default: return '';
@@ -1199,6 +1682,34 @@ function tipoLabel(tipo){
   if(tipo==='baja') return '⊘ baja';
   return '⇄ traslado';
 }
+function renderUltimosIngresos(){
+  const lista = state.movimientos.filter(m => m.tipo === 'ingreso').slice(0, 15);
+  if(lista.length === 0) return '';
+  const canEdit = state.currentUser.role === 'admin';
+  return `
+  <div class="panel">
+    <div class="panel-head"><div class="panel-title">Últimos ingresos</div>
+      <span style="margin-left:auto;font-size:12px;color:var(--text-faint);">¿Ingresaste algo en el producto equivocado? Presiona <b>Editar</b> y cámbialo.</span></div>
+    <div class="panel-body" style="padding:0;">
+      <table>
+        <thead><tr><th>Documento</th><th>Fecha</th><th>Producto</th><th>Cant.</th><th>Bodega</th><th>N° Serie</th><th>Usuario</th><th></th></tr></thead>
+        <tbody>
+        ${lista.map(m => { const v = findVariante(m.varianteId); return `<tr>
+          <td class="mono" style="font-size:12px;white-space:nowrap;">${m.docNumero||'—'}</td>
+          <td class="mono">${m.fecha}</td>
+          <td>${v ? `${esc(v.itemNombre)} <span style="color:var(--text-faint);font-size:12px;">— ${esc(v.descripcion)}</span><div class="mono" style="font-size:11px;color:var(--text-faint);">${esc(v.sku)}</div>` : '<span style="color:var(--out)">(producto eliminado)</span>'}${m.editado?' <span class="tag edited">editado</span>':''}</td>
+          <td class="mono">${m.cantidad}</td>
+          <td><span class="tag ${bodegaTagClass(m.bodega)}">${esc(m.bodega||'')}</span></td>
+          ${celdaSeries(m, 'font-size:12px;')}
+          <td>${esc(m.usuario||'')}</td>
+          <td style="white-space:nowrap">${canEdit ? `<button class="link-btn" data-edit-mov="${m.id}">Editar</button> · <button class="link-btn" style="color:var(--out)" data-del-mov="${m.id}">Eliminar</button>` : ''}</td>
+        </tr>`; }).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
 function rowMovimiento(m){
   const v = findVariante(m.varianteId);
   return `<tr>
@@ -1259,9 +1770,9 @@ function renderMovForm(tipo){
     </div>
     <div id="${prefix}-preview" class="mono" style="font-size:12px;color:var(--text-dim);margin-top:6px;"></div>
     <div class="field" style="margin-top:12px;">
-      <label>Número de serie <span style="color:var(--out);">*</span></label>
-      <textarea id="${prefix}-series" rows="2" placeholder="Ej: SN-00234891">${seriesValue||''}</textarea>
-      <div style="font-size:11.5px;color:var(--text-faint);margin-top:4px;">(Es obligatorio ingresar el número de serie)</div>
+      <label>Números de serie <span style="color:var(--out);">*</span> <span style="font-weight:500;color:var(--text-faint);">— uno por línea; puedes escanear o pegar varios a la vez</span></label>
+      <textarea id="${prefix}-series" rows="4" placeholder="SN-00234891&#10;SN-00234892&#10;SN-00234893">${seriesValue||''}</textarea>
+      <div id="${prefix}-series-info" style="font-size:12px;color:var(--text-faint);margin-top:4px;">(Es obligatorio ingresar el número de serie)</div>
       <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-weight:500;font-size:13px;">
         <input type="checkbox" id="${prefix}-sinserie"/> Equipo sin seriado
       </label>
@@ -1845,7 +2356,7 @@ function renderTraslados(){
               <td class="mono">${m.fecha}</td>
               <td>${v?v.itemNombre:'—'}</td>
               <td class="mono">${v?v.sku:'—'}</td>
-              <td class="mono" style="font-size:11.5px;color:var(--text-dim);">${(m.numerosSerie||[]).join(', ')}</td>
+              ${celdaSeries(m, 'font-size:11.5px;color:var(--text-dim);')}
               <td style="font-size:12.5px;"><span class="tag ${bodegaTagClass(m.bodegaOrigen)}">${m.bodegaOrigen}</span> → <span class="tag ${bodegaTagClass(m.bodegaDestino)}">${m.bodegaDestino}</span></td>
               <td>${m.usuario}${m.editado?' <span class="tag edited">editado</span>':''}</td>
               <td style="font-size:12px;color:var(--text-dim);">${m.operador||'—'}</td>
@@ -1935,7 +2446,7 @@ function renderSerieResults(q){
         <td><span class="tag ${m.tipo}">${tipoLabel(m.tipo)}</span></td>
         <td class="mono">${m.cantidad}</td>
         <td style="font-size:12px;">${bodegaTxt}</td>
-        <td class="mono" style="color:var(--warn)">${(m.numerosSerie||[]).length ? (m.numerosSerie||[]).join(', ') : '—'}</td>
+        ${celdaSeries(m, 'color:var(--warn)')}
         <td>${m.usuario}</td>
       </tr>`;
     }).join('')}</tbody>
@@ -2024,7 +2535,7 @@ function renderMovimientos(){
             <td><span class="tag ${m.tipo}">${tipoLabel(m.tipo)}</span></td>
             <td class="mono" style="font-weight:700;">${m.cantidad}</td>
             <td style="font-size:12px;">${bodegaTxt}</td>
-            <td class="mono" style="font-size:11.5px;color:var(--text-dim);max-width:130px;">${(m.numerosSerie||[]).join(', ')}</td>
+            ${celdaSeries(m, 'font-size:11.5px;color:var(--text-dim);max-width:220px;')}
             ${verDinero ? `
             <td class="mono" style="font-size:12px;">${m.valorTotal!=null ? formatoMoneda(m.valorTotal) : '—'}</td>
             <td class="mono" style="font-size:12px;${m.ganancia!=null?(m.ganancia>=0?'color:var(--in)':'color:var(--out)'):''}">${m.ganancia!=null ? formatoMoneda(m.ganancia) : '—'}</td>` : ''}
@@ -2032,11 +2543,11 @@ function renderMovimientos(){
             <td>${m.usuario}</td>
             <td style="font-size:12px;color:var(--text-dim);">${m.operador||'—'}</td>
             <td style="color:var(--text-dim);max-width:160px;">${
-              m.tipo==='salida' && m.factura ? `<span style="color:var(--warn);font-weight:600;">Factura: ${m.factura}</span>${m.notas?' — '+m.notas:''}`
+              (m.tipo==='salida' || m.tipo==='ingreso') && m.factura ? `<span style="color:var(--warn);font-weight:600;">Factura: ${m.factura}</span>${m.notas?' — '+m.notas:''}`
               : m.tipo==='baja' && m.motivo ? `<span class="motivo-baja" style="color:#f87171;font-weight:600;">Motivo: ${m.motivo}</span>${m.notas?' — '+m.notas:''}`
               : (m.notas||'')
             } ${m.editado?'<span class="tag edited">editado</span>':''}</td>
-            <td>${canEdit ? `<button class="link-btn" data-edit-mov="${m.id}">Editar</button>` : ''}</td>
+            <td style="white-space:nowrap">${canEdit ? `<button class="link-btn" data-edit-mov="${m.id}">Editar</button> · <button class="link-btn" style="color:var(--out)" data-del-mov="${m.id}">Eliminar</button>` : ''}</td>
           </tr>`;
         }).join('')}</tbody>
       </table>`}
@@ -2093,9 +2604,16 @@ function renderEditModal(){
         <button class="modal-close" id="modal-close">✕</button>
       </div>
       <div class="modal-body">
+        ${m.tipo === 'ingreso' ? `
+        <div class="field">
+          <label>Producto (escribe para buscar o elige de la lista)</label>
+          <input type="text" id="edit-producto" list="edit-productos" autocomplete="off" value="${esc(etiquetaVariante(findVariante(f.varianteId)))}"/>
+          <datalist id="edit-productos">${allVariantes().map(x => `<option value="${esc(etiquetaVariante(x))}"></option>`).join('')}</datalist>
+          <div id="edit-producto-aviso" style="font-size:12px;margin-top:5px;color:var(--text-faint);">${f.varianteId !== m.varianteId ? `<span style="color:var(--warn);">Se cambiará de <b>${esc(etiquetaVariante(v))}</b> a <b>${esc(etiquetaVariante(findVariante(f.varianteId)))}</b>.</span>` : 'Si este ingreso se registró en el producto equivocado, cámbialo aquí.'}</div>
+        </div>` : `
         <div style="font-size:12.5px;color:var(--text-dim);">
           ${v ? `${v.itemNombre} — <span class="mono">${v.sku}</span>` : 'Variante eliminada'}
-        </div>
+        </div>`}
         <div class="row-flex">
           ${esTraslado ? `
           <div class="field"><label>Tipo</label><input type="text" value="Traslado" disabled/></div>
@@ -2152,7 +2670,7 @@ function renderEditModal(){
           <div>
             <div style="font-size:11.5px;color:var(--text-faint);font-weight:700;margin-bottom:4px;text-transform:uppercase;">Historial de ediciones</div>
             <div class="history-list">
-              ${m.historial.map(h=>`<div class="history-item"><b>${h.fecha}</b> · ${h.usuario} — ${h.motivo||'sin motivo indicado'}<br/>antes: ${h.previo.tipo||m.tipo} x${h.previo.cantidad}, fecha ${h.previo.fecha}${h.previo.bodega?', '+h.previo.bodega:''}${h.previo.numerosSerie&&h.previo.numerosSerie.length?', series: '+h.previo.numerosSerie.join(', '):''}</div>`).join('')}
+              ${m.historial.map(h=>`<div class="history-item"><b>${h.fecha}</b> · ${h.usuario} — ${h.motivo||'sin motivo indicado'}<br/>antes: ${h.previo.sku && h.previo.varianteId !== m.varianteId ? `producto ${h.previo.sku}, ` : ''}${h.previo.tipo||m.tipo} x${h.previo.cantidad}, fecha ${h.previo.fecha}${h.previo.bodega?', '+h.previo.bodega:''}${h.previo.numerosSerie&&h.previo.numerosSerie.length?', series: '+h.previo.numerosSerie.join(', '):''}</div>`).join('')}
             </div>
           </div>` : ''}
       </div>
@@ -2375,21 +2893,32 @@ function exportarMovimientosExcel(lista){
 /* ================= EVENTOS ================= */
 function bindShell(){
   bindSelectorTema();
+  bindSeriesDesplegables();
   document.getElementById('logout-btn').onclick = () => {
     state.currentUser = null;
     render();
   };
   document.querySelectorAll('[data-nav]').forEach(el => {
-    el.onclick = () => { state.view = el.getAttribute('data-nav'); render(); };
+    el.onclick = () => {
+      state.view = el.getAttribute('data-nav');
+      render();
+      const vista = state.view;
+      refrescarDatos({ catalogo: true }).then(r => { if(r.cambio && state.view === vista){ if(puedeRefrescarPantalla()) renderConservandoScroll(); else mostrarAvisoCambios(true); } }).catch(()=>{});
+    };
   });
 
-  if(state.view === 'ingreso') bindMovForm('ingreso');
+  if(state.view === 'ingreso'){
+    document.querySelectorAll('[data-ingreso-modo]').forEach(b => b.onclick = () => { state.ingresoModo = b.getAttribute('data-ingreso-modo'); render(); });
+    if((state.ingresoModo || 'uno') === 'varios') bindIngresoVarios(); else bindMovForm('ingreso');
+    bindBotonesEditarMov();
+  }
   if(state.view === 'salida') bindSalida();
   if(state.view === 'notas') bindNotas();
   if(state.view === 'traslados') bindTraslados();
   if(state.view === 'baja') bindBaja();
   if(state.view === 'stock') bindStock();
   if(state.view === 'movimientos') bindMovimientos();
+  if(state.view === 'compras') bindHistorialIngresos();
   if(state.view === 'catalogo') bindCatalogo();
   if(state.view === 'usuarios') bindUsuarios();
   if(state.editingMov) bindEditModal();
@@ -2450,17 +2979,15 @@ function bindMovForm(tipo){
         showToast('El número de serie es obligatorio. Marca "Equipo sin seriado" si este producto no tiene serie.', true);
         return;
       }
-      const duplicados = serialesDuplicados(series);
-      if(duplicados.length > 0){
-        showToast(`El número de serie "${duplicados[0]}" ya fue ingresado antes. No se puede registrar dos veces.`, true);
-        return;
-      }
+      const valSeries = await validarSeriesIngreso(series);
+      if(!valSeries) return;
       const { valorUnitario, valorTotal } = calcularValores(modoValorEl.value, valorEl.value, cant, iva);
       const p = state.pendingScan[tipo];
       const docN = await registrarMovimiento({
-        varianteId: p.id, tipo, cantidad: cant, fecha: todayStr(), origen: 'scanner',
+        varianteId: p.id, tipo, cantidad: series.length || cant, fecha: todayStr(), origen: 'scanner',
         bodega: state.workBodega[tipo], numerosSerie: series,
-        notas: notasEl ? notasEl.value : '', iva, operador,
+        notas: notaConReingreso(notasEl ? notasEl.value : '', valSeries), iva, operador,
+        motivoReingreso: valSeries.motivoReingreso || undefined, reingresoDeBaja: valSeries.bajas.length ? valSeries.bajas.map(b=>b.serial) : undefined,
         proveedor: proveedorEl ? proveedorEl.value : '',
         valorUnitario, valorTotal,
       });
@@ -2501,7 +3028,7 @@ function bindMovForm(tipo){
     const bodega = document.getElementById(`manual-bodega-${tipo}`).value;
     const seriesEl = document.getElementById(`manual-${tipo}-series`);
     const sinSerieEl = document.getElementById(`manual-${tipo}-sinserie`);
-    const series = parseSeries(seriesEl.value);
+    const series = parseSeries(seriesEl ? seriesEl.value : '');
     const modoValorEl = document.getElementById(`manual-${tipo}-modovalor`);
     const valorEl = document.getElementById(`manual-${tipo}-valor`);
     const ivaEl = document.getElementById(`manual-${tipo}-iva`);
@@ -2520,14 +3047,12 @@ function bindMovForm(tipo){
       showToast('El número de serie es obligatorio. Marca "Equipo sin seriado" si este producto no tiene serie.', true);
       return;
     }
-    const duplicados = serialesDuplicados(series);
-    if(duplicados.length > 0){
-      showToast(`El número de serie "${duplicados[0]}" ya fue ingresado antes. No se puede registrar dos veces.`, true);
-      return;
-    }
+    const valSeries = await validarSeriesIngreso(series);
+    if(!valSeries) return;
     const { valorUnitario, valorTotal } = calcularValores(modoValorEl.value, valorEl.value, cantidad, iva);
     const docN = await registrarMovimiento({
-      varianteId: match.id, tipo, cantidad, fecha, notas, origen: 'manual', bodega, numerosSerie: series,
+      varianteId: match.id, tipo, cantidad: series.length || cantidad, fecha, notas: notaConReingreso(notas, valSeries), origen: 'manual', bodega, numerosSerie: series,
+      motivoReingreso: valSeries.motivoReingreso || undefined, reingresoDeBaja: valSeries.bajas.length ? valSeries.bajas.map(b=>b.serial) : undefined,
       iva, operador, proveedor: proveedorEl ? proveedorEl.value : '', valorUnitario, valorTotal,
     });
     state.manualForm[tipo] = { codigo: '', varianteId: '', cantidad: 1, fecha: todayStr(), notas: '', numerosSerie: '',
@@ -2622,7 +3147,7 @@ function bindSalida(){
       if(!grupos[c.varianteId]) grupos[c.varianteId] = [];
       grupos[c.varianteId].push(c.serial);
     }
-    const docLote = siguienteDoc('salida');
+    const docLote = await siguienteDocFresco('salida');
     for(const varianteId in grupos){
       const seriales = grupos[varianteId];
       let costoTotal = 0, algunCosto = false;
@@ -2781,7 +3306,7 @@ function bindBaja(){
       if(!grupos[c.varianteId]) grupos[c.varianteId] = [];
       grupos[c.varianteId].push(c.serial);
     }
-    const docLote = siguienteDoc('baja');
+    const docLote = await siguienteDocFresco('baja');
     for(const varianteId in grupos){
       const seriales = grupos[varianteId];
       let costoTotal = 0, algunCosto = false;
@@ -2898,7 +3423,7 @@ function bindTraslados(){
       if(!grupos[key]) grupos[key] = { varianteId: c.varianteId, bodegaOrigen: c.bodegaOrigen, seriales: [] };
       grupos[key].seriales.push(c.serial);
     }
-    const docLote = siguienteDoc('traslado');
+    const docLote = await siguienteDocFresco('traslado');
     for(const key in grupos){
       const g = grupos[key];
       await registrarMovimiento({
@@ -2987,12 +3512,20 @@ function bindMovimientos(){
   const exportBtn = document.getElementById('export-mov-btn');
   if(exportBtn) exportBtn.onclick = () => exportarMovimientosExcel(filtrarMovimientos());
 
+  bindBotonesEditarMov();
+}
+
+function bindBotonesEditarMov(){
+  document.querySelectorAll('[data-del-mov]').forEach(btn => {
+    btn.onclick = () => eliminarMovimiento(btn.getAttribute('data-del-mov'));
+  });
   document.querySelectorAll('[data-edit-mov]').forEach(btn => {
     btn.onclick = () => {
       const id = btn.getAttribute('data-edit-mov');
       const mov = state.movimientos.find(m=>m.id===id);
+      if(!mov) return;
       state.editingMov = mov;
-      state.editForm = { tipo: mov.tipo, cantidad: mov.cantidad, fecha: mov.fecha, notas: mov.notas,
+      state.editForm = { varianteId: mov.varianteId, tipo: mov.tipo, cantidad: mov.cantidad, fecha: mov.fecha, notas: mov.notas,
         bodega: mov.bodega, bodegaOrigen: mov.bodegaOrigen, bodegaDestino: mov.bodegaDestino,
         numerosSerie: mov.numerosSerie, proveedor: mov.proveedor, iva: mov.iva,
         valorUnitario: mov.valorUnitario, valorTotal: mov.valorTotal,
@@ -3034,10 +3567,40 @@ function bindEditModal(){
   document.getElementById('modal-close').onclick = close;
   document.getElementById('modal-cancel').onclick = close;
   document.getElementById('modal-overlay').addEventListener('click', e => { if(e.target.id === 'modal-overlay') close(); });
+  const prodEl = document.getElementById('edit-producto');
+  if(prodEl){
+    const elegir = () => {
+      const v = allVariantes().find(x => etiquetaVariante(x) === prodEl.value);
+      const aviso = document.getElementById('edit-producto-aviso');
+      if(v){
+        state.editForm.varianteId = v.id;
+        const original = findVariante(state.editingMov.varianteId);
+        if(aviso) aviso.innerHTML = v.id !== state.editingMov.varianteId
+          ? `<span style="color:var(--warn);">Se cambiará de <b>${esc(etiquetaVariante(original))}</b> a <b>${esc(etiquetaVariante(v))}</b>.</span>`
+          : 'Sin cambio de producto.';
+      } else if(aviso){
+        aviso.innerHTML = '<span style="color:var(--out);">Elige un producto de la lista.</span>';
+      }
+    };
+    prodEl.addEventListener('input', elegir);
+    prodEl.addEventListener('change', elegir);
+    prodEl.addEventListener('focus', () => prodEl.select());
+  }
   document.getElementById('modal-save').onclick = async () => {
     const m = state.editingMov;
     const esTraslado = m.tipo === 'traslado';
-    const previo = { tipo: m.tipo, cantidad: m.cantidad, fecha: m.fecha, notas: m.notas,
+    let cambioProducto = null;
+    if(m.tipo === 'ingreso' && prodEl){
+      const elegido = allVariantes().find(x => etiquetaVariante(x) === prodEl.value);
+      if(!elegido){ showToast('Elige un producto válido de la lista.', true); return; }
+      if(elegido.id !== m.varianteId){
+        const seriesNuevas = parseSeries(document.getElementById('edit-series').value);
+        const val = validarCambioProducto(m, elegido.id, seriesNuevas);
+        if(!val.ok){ showToast(val.msg, true); return; }
+        cambioProducto = { desde: m.varianteId, hacia: elegido.id, vinculados: val.vinculados };
+      }
+    }
+    const previo = { varianteId: m.varianteId, sku: (findVariante(m.varianteId)||{}).sku, tipo: m.tipo, cantidad: m.cantidad, fecha: m.fecha, notas: m.notas,
       bodega: m.tipo==='traslado' ? `${m.bodegaOrigen} → ${m.bodegaDestino}` : m.bodega,
       numerosSerie: m.numerosSerie };
 
@@ -3081,12 +3644,30 @@ function bindEditModal(){
         m.ganancia = gananciaEl && gananciaEl.value !== '' ? Number(gananciaEl.value) : null;
       }
     }
+    let msgProducto = '';
+    if(cambioProducto){
+      const desde = findVariante(cambioProducto.desde), hacia = findVariante(cambioProducto.hacia);
+      m.varianteId = cambioProducto.hacia;
+      // los traslados/salidas de esos mismos equipos pasan también al producto correcto
+      for(const o of cambioProducto.vinculados){
+        const actual = state.movimientos.find(x => x.id === o.id);
+        if(!actual) continue;
+        actual.historial = [ { fecha: nowStr(), usuario: state.currentUser.username,
+          motivo: `Producto corregido junto con ${m.docNumero||'el ingreso'}${motivo?': '+motivo:''}`,
+          previo: { varianteId: actual.varianteId, sku: desde ? desde.sku : '', tipo: actual.tipo, cantidad: actual.cantidad, fecha: actual.fecha,
+                    bodega: actual.tipo==='traslado' ? `${actual.bodegaOrigen} → ${actual.bodegaDestino}` : actual.bodega, numerosSerie: actual.numerosSerie } },
+          ...(actual.historial||[]) ];
+        actual.varianteId = cambioProducto.hacia;
+        actual.editado = true;
+      }
+      msgProducto = ` Producto cambiado de ${desde?desde.sku:'—'} a ${hacia?hacia.sku:'—'}${cambioProducto.vinculados.length ? ` (también en ${cambioProducto.vinculados.length} movimiento(s) de esos equipos)` : ''}.`;
+    }
     m.historial = [ { fecha: nowStr(), usuario: state.currentUser.username, motivo, previo }, ...m.historial ];
     m.editado = true;
 
     state.movimientos = state.movimientos.map(x => x.id===m.id ? m : x);
-    await storageSet(KEYS.movimientos, state.movimientos);
-    showToast('Movimiento actualizado y registrado en el historial.');
+    await guardarLista(KEYS.movimientos, 'movimientos');
+    showToast('Movimiento actualizado y registrado en el historial.' + msgProducto);
     close();
   };
 }
@@ -3505,10 +4086,41 @@ function renderAnularModal(){
   </div>`;
 }
 
+function renderComprobantesSinSalida(){
+  const pendientes = comprobantesSinSalida();
+  if(pendientes.length === 0) return '';
+  return `
+  <div class="panel" style="border-color:var(--warn);">
+    <div class="panel-head"><div class="panel-title" style="color:var(--warn);">⚠ Comprobantes sin salida registrada <span class="badge-count">${pendientes.length}</span></div></div>
+    <div class="panel-body">
+      <div style="font-size:12.5px;color:var(--text-dim);margin-bottom:10px;">Estos comprobantes descuentan inventario, pero su salida no aparece en Movimientos, así que esos productos siguen figurando en stock. Registra la salida faltante para corregirlo.</div>
+      <table>
+        <thead><tr><th>N°</th><th>Fecha</th><th>Cliente</th><th>Productos</th><th>Bodega</th><th></th></tr></thead>
+        <tbody>
+        ${pendientes.map(nt => {
+          const prob = problemasParaReparar(nt);
+          return `<tr>
+            <td class="mono">${numeroNotaStr(nt.numero)}</td>
+            <td class="mono">${fechaDMY(nt.fecha)}</td>
+            <td>${esc(nt.cliente)}</td>
+            <td style="font-size:12px;">${nt.lineas.filter(l=>l.tipo!=='libre').map(l => `${l.cantidad} × ${esc(l.descripcion)}${l.serial?` <span class="mono" style="color:var(--text-faint)">S/N ${esc(l.serial)}</span>`:''}`).join('<br>')}</td>
+            <td><span class="tag ${bodegaTagClass(nt.bodega)}">${esc(nt.bodega)}</span></td>
+            <td style="white-space:nowrap">${prob.length
+              ? `<span style="color:var(--out);font-size:12px;">${prob.map(esc).join('<br>')}</span>`
+              : `<button class="btn btn-warn" style="font-size:12px;padding:6px 10px;" data-nv-reparar="${nt.id}">Registrar salida faltante</button>`}</td>
+          </tr>`;
+        }).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
 function renderNotasHistorial(){
   const notas = state.notas;
+  const aviso = renderComprobantesSinSalida();
   if(notas.length===0) return `<div class="panel"><div class="panel-body"><div class="empty-state">Todavía no hay comprobantes de garantía.</div></div></div>`;
-  return `
+  return aviso + `
   <div class="panel">
     <div class="panel-head">
       <div class="panel-title">Comprobantes emitidos</div>
@@ -3776,6 +4388,62 @@ function bindNotas(){
   if(generar) generar.onclick = () => generarNotaVenta(generar);
 }
 
+/* Registra en Movimientos las salidas de un comprobante (con serie agrupadas por variante; sin serie por línea) */
+async function registrarSalidasDeNota(nota, docLote){
+  const comprobante = 'CG-' + numeroNotaStr(nota.numero);
+  const t = totalesNota(nota.lineas, 'sin');
+  const factor = t.suma ? (t.subtotal / t.suma) : 0;
+  const grupos = {};
+  nota.lineas.filter(l=>l.tipo==='serie').forEach(l => { (grupos[l.varianteId] = grupos[l.varianteId] || []).push(l); });
+  for(const vid in grupos){
+    const ls = grupos[vid];
+    let costo = 0, algunCosto = false;
+    for(const l of ls){ const u = ubicarSerial(l.serial); if(u && u.valorUnitario != null){ costo += Number(u.valorUnitario); algunCosto = true; } }
+    const venta = redondear(ls.reduce((a,l)=>a + l.precio, 0) * factor);
+    await registrarMovimiento({
+      docNumero: docLote, varianteId: vid, tipo:'salida', cantidad: ls.length, fecha: nota.fecha, origen:'nota_venta', bodega: nota.bodega,
+      numerosSerie: ls.map(l=>l.serial), notas: `Comprobante de garantía ${comprobante} — ${nota.cliente}`, factura: comprobante,
+      usuario: 'ventas', operador: 'Ventas', valorUnitario: null, valorTotal: algunCosto ? costo : null,
+      precioVentaTotal: venta, ganancia: algunCosto ? redondear(venta - costo) : null, notaId: nota.id,
+    });
+  }
+  for(const l of nota.lineas.filter(l=>l.tipo==='granel')){
+    const costoProm = costoPromedioVariante(l.varianteId);
+    const costo = costoProm != null ? costoProm * l.cantidad : null;
+    const venta = redondear(l.precio * l.cantidad * factor);
+    await registrarMovimiento({
+      docNumero: docLote, varianteId: l.varianteId, tipo:'salida', cantidad: l.cantidad, fecha: nota.fecha, origen:'nota_venta', bodega: nota.bodega,
+      numerosSerie: [], notas: `Comprobante de garantía ${comprobante} — ${nota.cliente}`, factura: comprobante,
+      usuario: 'ventas', operador: 'Ventas', valorUnitario: null, valorTotal: costo,
+      precioVentaTotal: venta, ganancia: costo != null ? redondear(venta - costo) : null, notaId: nota.id,
+    });
+  }
+}
+
+/* Comprobantes emitidos que descuentan inventario pero cuya salida no está en Movimientos */
+function comprobantesSinSalida(){
+  const conMov = new Set(state.movimientos.filter(m => m.notaId).map(m => m.notaId));
+  return state.notas.filter(nt => nt.estado !== 'anulada' && nt.descontado && nt.lineas.some(l => l.tipo !== 'libre') && !conMov.has(nt.id));
+}
+/* Revisa que lo vendido siga disponible en la bodega antes de registrar la salida faltante */
+function problemasParaReparar(nt){
+  const estado = serialesEstado();
+  const problemas = [];
+  for(const l of nt.lineas){
+    if(l.tipo === 'serie'){
+      const e = estado[(l.serial||'').toLowerCase()];
+      if(!e || e.estado !== 'en_stock' || e.bodega !== nt.bodega) problemas.push(`S/N ${l.serial} no está en stock en ${nt.bodega}`);
+    }
+  }
+  const porVar = {};
+  nt.lineas.filter(l=>l.tipo==='granel').forEach(l => { porVar[l.varianteId] = (porVar[l.varianteId]||0) + Number(l.cantidad); });
+  for(const vid in porVar){
+    const disp = stockGranel(vid, nt.bodega, estado);
+    if(porVar[vid] > disp){ const v = findVariante(vid); problemas.push(`${v?v.sku:'producto'}: se necesitan ${porVar[vid]} y hay ${disp} en ${nt.bodega}`); }
+  }
+  return problemas;
+}
+
 async function generarNotaVenta(btn){
   const n = state.nota;
   if(n.lineas.length === 0){ showToast('Agrega al menos un producto al comprobante.', true); return; }
@@ -3786,7 +4454,8 @@ async function generarNotaVenta(btn){
     if(l.precio === '' || isNaN(Number(l.precio)) || Number(l.precio) < 0){ showToast(`Falta el precio de: ${l.descripcion}`, true); return; }
   }
 
-  // validar stock justo antes de emitir
+  // traer lo último de Supabase (ventas de otros computadores) y validar stock justo antes de emitir
+  await refrescarDatos();
   {
     const estado = serialesEstado();
     for(const l of n.lineas){
@@ -3804,8 +4473,6 @@ async function generarNotaVenta(btn){
   }
 
   if(btn){ btn.disabled = true; btn.textContent = 'Generando…'; }
-  // releer notas para tomar el número correlativo más reciente
-  state.notas = await storageGet(KEYS.notas, state.notas) || [];
   state.empresa = normalizarEmpresa(await storageGet(KEYS.empresa, state.empresa));
   const numero = siguienteNumeroComprobante();
   const t = totalesNota(n.lineas, 'sin');
@@ -3823,38 +4490,12 @@ async function generarNotaVenta(btn){
   const comprobante = 'CG-' + numeroNotaStr(numero);
 
   if(nota.descontado){
-    const docLote = siguienteDoc('salida');
-    nota.docSalida = docLote;
-    // salidas con serie, agrupadas por variante
-    const grupos = {};
-    nota.lineas.filter(l=>l.tipo==='serie').forEach(l => { (grupos[l.varianteId] = grupos[l.varianteId] || []).push(l); });
-    for(const vid in grupos){
-      const ls = grupos[vid];
-      let costo = 0, algunCosto = false;
-      for(const l of ls){ const u = ubicarSerial(l.serial); if(u && u.valorUnitario != null){ costo += Number(u.valorUnitario); algunCosto = true; } }
-      const venta = redondear(ls.reduce((a,l)=>a + l.precio, 0) * factor);
-      await registrarMovimiento({
-        docNumero: docLote, varianteId: vid, tipo:'salida', cantidad: ls.length, fecha: nota.fecha, origen:'nota_venta', bodega: nota.bodega,
-        numerosSerie: ls.map(l=>l.serial), notas: `Comprobante de garantía ${comprobante} — ${nota.cliente}`, factura: comprobante,
-        usuario: 'ventas', operador: 'Ventas', valorUnitario: null, valorTotal: algunCosto ? costo : null,
-        precioVentaTotal: venta, ganancia: algunCosto ? redondear(venta - costo) : null, notaId: nota.id,
-      });
-    }
-    for(const l of nota.lineas.filter(l=>l.tipo==='granel')){
-      const costoProm = costoPromedioVariante(l.varianteId);
-      const costo = costoProm != null ? costoProm * l.cantidad : null;
-      const venta = redondear(l.precio * l.cantidad * factor);
-      await registrarMovimiento({
-        docNumero: docLote, varianteId: l.varianteId, tipo:'salida', cantidad: l.cantidad, fecha: nota.fecha, origen:'nota_venta', bodega: nota.bodega,
-        numerosSerie: [], notas: `Comprobante de garantía ${comprobante} — ${nota.cliente}`, factura: comprobante,
-        usuario: 'ventas', operador: 'Ventas', valorUnitario: null, valorTotal: costo,
-        precioVentaTotal: venta, ganancia: costo != null ? redondear(venta - costo) : null, notaId: nota.id,
-      });
-    }
+    nota.docSalida = await siguienteDocFresco('salida');
+    await registrarSalidasDeNota(nota, nota.docSalida);
   }
 
   state.notas = [nota, ...state.notas];
-  await storageSet(KEYS.notas, state.notas);
+  await guardarLista(KEYS.notas, 'notas');
   state.nota = nuevaNotaDraft(n.bodega);
   state.notaVer = nota.id;
   showToast(`Comprobante de garantía ${comprobante} generado${nota.descontado ? ' y descontado del inventario' : ''}.`);
@@ -3879,16 +4520,32 @@ function bindNotasHistorial(){
     ok.disabled = true; ok.textContent = 'Anulando…';
     if(nt.descontado){
       state.movimientos = state.movimientos.filter(m => m.notaId !== nt.id);
-      await storageSet(KEYS.movimientos, state.movimientos);
+      await guardarLista(KEYS.movimientos, 'movimientos');
     }
     nt.estado = 'anulada';
     nt.motivoAnulacion = motivo;
     nt.anuladaEn = new Date().toISOString();
     nt.anuladaPor = state.currentUser.username;
-    await storageSet(KEYS.notas, state.notas);
+    await guardarLista(KEYS.notas, 'notas');
     state.anularNota = null;
     showToast(`Comprobante ${numeroNotaStr(nt.numero)} anulado.`);
   };
+  document.querySelectorAll('[data-nv-reparar]').forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Registrando…';
+    await refrescarDatos();
+    const nt = state.notas.find(x => x.id === b.getAttribute('data-nv-reparar'));
+    if(!nt){ render(); return; }
+    if(!comprobantesSinSalida().some(x => x.id === nt.id)){ showToast('Ese comprobante ya tiene su salida registrada.'); return; }
+    const prob = problemasParaReparar(nt);
+    if(prob.length){ showToast(prob[0], true); return; }
+    let doc = nt.docSalida;
+    if(!doc || state.movimientos.some(m => m.docNumero === doc)) doc = await siguienteDocFresco('salida');
+    await registrarSalidasDeNota(nt, doc);
+    nt.docSalida = doc;
+    nt.descontado = true;
+    await guardarLista(KEYS.notas, 'notas');
+    showToast(`Salida ${doc} registrada para el comprobante ${numeroNotaStr(nt.numero)}.`);
+  });
   const xls = document.getElementById('nv-excel');
   if(xls) xls.onclick = exportarNotasExcel;
 }
@@ -3930,6 +4587,605 @@ function exportarNotasExcel(){
     'P. unit.': l.precio, 'Importe': redondear(l.cantidad * l.precio),
   })));
   descargarExcelMultiHoja([{ nombre: 'Comprobantes', filas: resumen }, { nombre: 'Detalle', filas: detalle }], `comprobantes_garantia_${todayStr()}.xlsx`);
+}
+
+/* =========================================================
+   INGRESO CON VARIOS PRODUCTOS (una sola factura, un solo documento ING-)
+   ========================================================= */
+function nuevoIngresoVarios(previo){
+  return {
+    fecha: todayStr(), bodega: (previo && previo.bodega) || BODEGAS[0], proveedor: '', factura: '', iva: 'no',
+    operador: '', notas: '', lineas: [],
+    linea: { texto: '', varianteId: '', series: '', sinSerie: false, cantidad: 1, costo: '' },
+  };
+}
+function lineaSubtotal(l, iva){
+  const r = calcularValores('unitario', l.costo, l.cantidad, iva);
+  return r.valorTotal;
+}
+
+function renderIngresoVarios(){
+  const f = state.ingresoVarios;
+  const l = f.linea;
+  const seriesLinea = parseSeries(l.series);
+  const totalUnidades = f.lineas.reduce((a, x) => a + x.cantidad, 0);
+  const totalValor = f.lineas.reduce((a, x) => a + (lineaSubtotal(x, f.iva) || 0), 0);
+  return `
+  <div class="panel">
+    <div class="panel-head"><div class="panel-title">1 · Datos de la factura</div></div>
+    <div class="panel-body">
+      <div class="row-flex">
+        <div class="field" style="flex:0 0 170px;"><label>Fecha</label><input type="date" id="iv-fecha" value="${esc(f.fecha)}"/></div>
+        <div class="field" style="flex:0 0 200px;"><label>Bodega</label>
+          <select id="iv-bodega">${BODEGAS.map(b => `<option value="${b}" ${f.bodega===b?'selected':''}>${b}</option>`).join('')}</select>
+        </div>
+        <div class="field"><label>Proveedor</label><input type="text" id="iv-proveedor" value="${esc(f.proveedor)}" placeholder="Ej: Distribuidora XYZ"/></div>
+        <div class="field" style="flex:0 0 200px;"><label>N° de factura (opcional)</label><input type="text" id="iv-factura" value="${esc(f.factura)}" placeholder="Ej: 001-002-0004587"/></div>
+        <div class="field" style="flex:0 0 130px;"><label>Graba IVA</label>
+          <select id="iv-iva"><option value="no" ${f.iva!=='si'?'selected':''}>No</option><option value="si" ${f.iva==='si'?'selected':''}>Sí</option></select>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><div class="panel-title">2 · Agregar productos</div></div>
+    <div class="panel-body">
+      <div class="row-flex">
+        <div class="field">
+          <label>Producto (escribe para buscar o elige de la lista)</label>
+          <input type="text" id="iv-producto" list="iv-productos" autocomplete="off" placeholder="Ej: slim, dual sense…" value="${esc(l.texto)}"/>
+          <datalist id="iv-productos">${allVariantes().map(x => `<option value="${esc(etiquetaVariante(x))}"></option>`).join('')}</datalist>
+        </div>
+        <div class="field" style="flex:0 0 160px;"><label>Costo unitario (USD)</label><input type="number" min="0" step="0.01" id="iv-costo" value="${esc(l.costo)}" placeholder="0.00"/></div>
+      </div>
+      <div class="field" style="margin-top:12px;">
+        <label>Números de serie <span style="font-weight:500;color:var(--text-faint);">— uno por línea; escanea o pega varios</span></label>
+        <textarea id="iv-series" rows="4" ${l.sinSerie?'disabled':''} placeholder="SN-00234891&#10;SN-00234892">${esc(l.series)}</textarea>
+        <div id="iv-series-info" style="font-size:12px;color:var(--text-faint);margin-top:4px;"></div>
+      </div>
+      <div class="row-flex" style="margin-top:8px;align-items:center;">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;flex:0 0 auto;">
+          <input type="checkbox" id="iv-sinserie" ${l.sinSerie?'checked':''}/> Producto sin seriado
+        </label>
+        <div class="field" style="flex:0 0 120px;${l.sinSerie?'':'display:none;'}" id="iv-cant-wrap"><label>Cantidad</label><input type="number" min="1" step="1" id="iv-cant" value="${l.cantidad}"/></div>
+      </div>
+      <div style="margin-top:12px;"><button class="btn btn-ghost" id="iv-agregar">+ Agregar a la lista</button></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><div class="panel-title">3 · Productos de este ingreso <span class="badge-count">${f.lineas.length}</span></div></div>
+    <div class="panel-body" style="padding:0;">
+      ${f.lineas.length === 0 ? `<div class="empty-state" style="padding:18px;">Agrega los productos de la factura con el botón "+ Agregar a la lista".</div>` : `
+      <table>
+        <thead><tr><th>#</th><th>Producto</th><th>Cant.</th><th>Series</th><th style="text-align:right">Costo unit.</th><th style="text-align:right">Subtotal</th><th></th></tr></thead>
+        <tbody>
+          ${f.lineas.map((x, i) => { const v = findVariante(x.varianteId); return `<tr>
+            <td class="mono">${i+1}</td>
+            <td>${v ? `${esc(v.itemNombre)} <span style="color:var(--text-faint);font-size:12px;">— ${esc(v.descripcion)}</span><div class="mono" style="font-size:11px;color:var(--text-faint);">${esc(v.sku)}</div>` : '—'}</td>
+            <td class="mono">${x.cantidad}</td>
+            ${celdaSeries({ id: 'iv-linea-' + i, numerosSerie: x.series }, 'font-size:12px;')}
+            <td class="mono" style="text-align:right">${x.costo !== '' ? formatoMoneda(Number(x.costo)) : '—'}</td>
+            <td class="mono" style="text-align:right">${lineaSubtotal(x, f.iva) != null ? formatoMoneda(lineaSubtotal(x, f.iva)) : '—'}</td>
+            <td><button class="link-btn" style="color:var(--out)" data-iv-quitar="${i}">Quitar</button></td>
+          </tr>`; }).join('')}
+          <tr style="font-weight:700;"><td></td><td>Total</td><td class="mono">${totalUnidades}</td><td></td><td></td>
+            <td class="mono" style="text-align:right">${formatoMoneda(totalValor)}${f.iva==='si' ? '<div style="font-size:10.5px;color:var(--text-faint);font-weight:500;">incluye IVA 15%</div>' : ''}</td><td></td></tr>
+        </tbody>
+      </table>`}
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><div class="panel-title">4 · Registrar</div></div>
+    <div class="panel-body">
+      <div class="row-flex" style="max-width:640px;">
+        <div class="field"><label>Operador <span style="color:var(--out);">*</span></label>
+          <select id="iv-operador"><option value="">Seleccionar…</option>${OPERADORES.map(o => `<option value="${o}" ${f.operador===o?'selected':''}>${o}</option>`).join('')}</select>
+        </div>
+        <div class="field" style="flex:0 0 130px;"><label>Código <span style="color:var(--out);">*</span></label><input type="password" id="iv-codigo" placeholder="••••" autocomplete="off" inputmode="numeric"/></div>
+      </div>
+      <div class="field" style="margin-top:12px;"><label>Notas (opcional)</label><input type="text" id="iv-notas" value="${esc(f.notas)}" placeholder="Notas de este ingreso…"/></div>
+      <div style="margin-top:14px;display:flex;gap:8px;">
+        <button class="btn btn-in" id="iv-registrar" ${f.lineas.length ? '' : 'disabled'}>Registrar ingreso${f.lineas.length ? ` (${totalUnidades} unidades en ${f.lineas.length} producto${f.lineas.length===1?'':'s'})` : ''}</button>
+        <button class="btn btn-ghost" id="iv-limpiar">Empezar de nuevo</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* revisa las series de la línea actual contra el sistema y contra las líneas ya agregadas */
+function analizarSeriesLinea(series){
+  const f = state.ingresoVarios;
+  const enLista = new Set();
+  f.lineas.forEach(x => x.series.forEach(s => enLista.add(s.toLowerCase())));
+  const an = analizarSeries(series);
+  an.enOtraLinea = series.filter(s => enLista.has(s.toLowerCase()));
+  return an;
+}
+
+function bindIngresoVarios(){
+  const f = state.ingresoVarios;
+  const l = f.linea;
+  const enlazar = (id, obj, campo, ev) => { const el = document.getElementById(id); if(el) el.addEventListener(ev || 'input', () => { obj[campo] = el.value; }); };
+  enlazar('iv-fecha', f, 'fecha'); enlazar('iv-proveedor', f, 'proveedor'); enlazar('iv-factura', f, 'factura'); enlazar('iv-notas', f, 'notas');
+  enlazar('iv-bodega', f, 'bodega', 'change'); enlazar('iv-operador', f, 'operador', 'change'); enlazar('iv-costo', l, 'costo');
+  const ivaEl = document.getElementById('iv-iva'); if(ivaEl) ivaEl.onchange = () => { f.iva = ivaEl.value; render(); };
+
+  const prodEl = document.getElementById('iv-producto');
+  if(prodEl){
+    const elegir = () => {
+      l.texto = prodEl.value;
+      const v = allVariantes().find(x => etiquetaVariante(x) === prodEl.value);
+      const nuevo = v ? v.id : '';
+      if(v && v.id !== l.varianteId && l.costo === '' ){
+        // sugerir el último costo registrado de ese producto
+        const ult = state.movimientos.find(m => m.tipo === 'ingreso' && m.varianteId === v.id && m.valorUnitario != null);
+        if(ult){ l.costo = String(ult.valorUnitario); const c = document.getElementById('iv-costo'); if(c) c.value = l.costo; }
+      }
+      l.varianteId = nuevo;
+      if(v){ const s = document.getElementById('iv-series'); if(s && !s.disabled) s.focus(); }
+    };
+    prodEl.addEventListener('input', elegir);
+    prodEl.addEventListener('change', elegir);
+  }
+
+  const seriesEl = document.getElementById('iv-series');
+  const infoEl = document.getElementById('iv-series-info');
+  const revisar = () => {
+    if(!seriesEl || !infoEl) return;
+    l.series = seriesEl.value;
+    const series = parseSeries(seriesEl.value);
+    if(l.sinSerie){ infoEl.innerHTML = ''; return; }
+    if(series.length === 0){ infoEl.innerHTML = 'Escanea o escribe las series de este producto.'; return; }
+    const an = analizarSeriesLinea(series);
+    const partes = [`<b style="color:var(--text)">${series.length} serie${series.length===1?'':'s'}</b> · cantidad: ${series.length}`];
+    an.repetidas.forEach(x => partes.push(`<span style="color:var(--out)">✗ ${esc(x)} está repetida en la lista</span>`));
+    an.enOtraLinea.forEach(x => partes.push(`<span style="color:var(--out)">✗ ${esc(x)} ya está en otro producto de este ingreso</span>`));
+    an.ingresadas.forEach(x => partes.push(`<span style="color:var(--out)">✗ ${esc(textoSerieIngresada(x))}</span>`));
+    an.bajas.forEach(x => partes.push(`<span style="color:var(--warn)">↺ ${esc(x.serial)} fue dada de baja${x.doc?' ('+esc(x.doc)+')':''}: se pedirá un motivo al registrar</span>`));
+    infoEl.innerHTML = partes.join('<br>');
+  };
+  if(seriesEl){ seriesEl.addEventListener('input', revisar); revisar(); }
+
+  const sinSerieEl = document.getElementById('iv-sinserie');
+  if(sinSerieEl) sinSerieEl.onchange = () => { l.sinSerie = sinSerieEl.checked; if(l.sinSerie) l.series = ''; render(); };
+  const cantEl = document.getElementById('iv-cant');
+  if(cantEl) cantEl.addEventListener('input', () => { l.cantidad = Math.max(1, Math.floor(Number(cantEl.value) || 1)); });
+
+  const agregar = document.getElementById('iv-agregar');
+  if(agregar) agregar.onclick = () => {
+    const v = allVariantes().find(x => etiquetaVariante(x) === (prodEl ? prodEl.value : ''));
+    if(!v){ showToast('Elige un producto de la lista.', true); if(prodEl) prodEl.focus(); return; }
+    let series = [], cantidad;
+    if(l.sinSerie){
+      cantidad = Math.max(1, Math.floor(Number(l.cantidad) || 0));
+    } else {
+      series = parseSeries(seriesEl ? seriesEl.value : '');
+      if(series.length === 0){ showToast('Escribe o escanea al menos una serie, o marca "Producto sin seriado".', true); return; }
+      const an = analizarSeriesLinea(series);
+      if(an.repetidas.length){ showToast(`La serie ${an.repetidas[0]} está escrita dos veces.`, true); return; }
+      if(an.enOtraLinea.length){ showToast(`La serie ${an.enOtraLinea[0]} ya está en otro producto de este ingreso.`, true); return; }
+      if(an.ingresadas.length){ showToast(textoSerieIngresada(an.ingresadas[0]), true); return; }
+      cantidad = series.length;
+    }
+    const costo = (document.getElementById('iv-costo') || {}).value || '';
+    f.lineas = [...f.lineas, { varianteId: v.id, series, cantidad, costo }];
+    f.linea = { texto: '', varianteId: '', series: '', sinSerie: false, cantidad: 1, costo: '' };
+    render();
+    const p = document.getElementById('iv-producto'); if(p) p.focus();
+  };
+
+  document.querySelectorAll('[data-iv-quitar]').forEach(b => b.onclick = () => {
+    const i = Number(b.getAttribute('data-iv-quitar'));
+    f.lineas = f.lineas.filter((_, j) => j !== i);
+    render();
+  });
+
+  const limpiar = document.getElementById('iv-limpiar');
+  if(limpiar) limpiar.onclick = () => {
+    if(f.lineas.length && !window.confirm('¿Borrar los productos agregados y empezar de nuevo?')) return;
+    state.ingresoVarios = nuevoIngresoVarios(f);
+    render();
+  };
+
+  const reg = document.getElementById('iv-registrar');
+  if(reg) reg.onclick = async () => {
+    if(f.lineas.length === 0){ showToast('Agrega al menos un producto.', true); return; }
+    if(!f.operador){ showToast('Selecciona el Operador que realiza este ingreso.', true); return; }
+    const codEl = document.getElementById('iv-codigo');
+    if(!(await Promise.resolve(validarCodigoOperador(f.operador, codEl ? codEl.value : '')))){ showToast('Código de operador incorrecto o vacío.', true); return; }
+    reg.disabled = true; reg.textContent = 'Registrando…';
+    const todas = f.lineas.flatMap(x => x.series);
+    const val = await validarSeriesIngreso(todas);   // incluye lo último de otros computadores y pide motivo si hay bajas
+    if(!val){ reg.disabled = false; render(); return; }
+    const docLote = await siguienteDocFresco('ingreso');
+    for(const x of f.lineas){
+      const { valorUnitario, valorTotal } = calcularValores('unitario', x.costo, x.cantidad, f.iva);
+      const bajasLinea = val.bajas.filter(b => x.series.some(s => s.toLowerCase() === b.serial.toLowerCase()));
+      const valLinea = { motivoReingreso: val.motivoReingreso, bajas: bajasLinea };
+      await registrarMovimiento({
+        docNumero: docLote, varianteId: x.varianteId, tipo: 'ingreso', cantidad: x.cantidad, fecha: f.fecha || todayStr(),
+        origen: 'manual', bodega: f.bodega, numerosSerie: x.series, iva: f.iva, operador: f.operador,
+        proveedor: f.proveedor.trim(), factura: f.factura.trim(), valorUnitario, valorTotal,
+        notas: notaConReingreso(f.notas.trim(), valLinea),
+        motivoReingreso: bajasLinea.length ? val.motivoReingreso : undefined,
+        reingresoDeBaja: bajasLinea.length ? bajasLinea.map(b => b.serial) : undefined,
+      });
+    }
+    const unidades = f.lineas.reduce((a, x) => a + x.cantidad, 0), productos = f.lineas.length;
+    state.ingresoVarios = nuevoIngresoVarios(f);
+    showToast(`Ingreso ${docLote} registrado: ${unidades} unidad${unidades===1?'':'es'} en ${productos} producto${productos===1?'':'s'}.`);
+  };
+}
+
+/* =========================================================
+   HISTORIAL DE INGRESOS (compras)
+   Documentos de ingreso, resumen por proveedor y por producto,
+   con valores de ingreso y el estado actual de cada serie.
+   ========================================================= */
+function histEstado(){
+  if(!state.hist) state.hist = { tab: 'documentos', desde: '', hasta: '', proveedor: '', varianteId: '', busqueda: '', limite: 60, detalleProducto: '' };
+  return state.hist;
+}
+function proveedorDe(m){ return (m.proveedor || '').trim() || '(sin proveedor)'; }
+function ingresosFiltrados(){
+  const h = histEstado();
+  const q = (h.busqueda || '').trim().toLowerCase();
+  const prov = (h.proveedor || '').trim().toLowerCase();
+  return state.movimientos.filter(m => {
+    if(m.tipo !== 'ingreso') return false;
+    if(h.desde && m.fecha < h.desde) return false;
+    if(h.hasta && m.fecha > h.hasta) return false;
+    if(prov && proveedorDe(m).toLowerCase() !== prov) return false;
+    if(h.varianteId && m.varianteId !== h.varianteId) return false;
+    if(q){
+      const v = findVariante(m.varianteId);
+      const texto = [m.docNumero, m.factura, m.proveedor, m.notas, v && v.sku, v && v.itemNombre, ...(m.numerosSerie||[])].join(' ').toLowerCase();
+      if(!texto.includes(q)) return false;
+    }
+    return true;
+  });
+}
+/* Agrupa líneas de ingreso por documento (un documento puede tener varios productos) */
+function agruparDocumentos(lineas){
+  const mapa = new Map();
+  for(const m of lineas){
+    const clave = m.docNumero || m.id;
+    if(!mapa.has(clave)) mapa.set(clave, { doc: m.docNumero || '—', clave, fecha: m.fecha, registradoEn: m.registradoEn, proveedor: proveedorDe(m),
+      factura: m.factura || '', bodega: m.bodega, usuario: m.usuario, operador: m.operador, lineas: [] });
+    mapa.get(clave).lineas.push(m);
+  }
+  const docs = [...mapa.values()];
+  docs.forEach(d => {
+    d.unidades = d.lineas.reduce((a, m) => a + (Number(m.cantidad)||0), 0);
+    d.sinIva = d.lineas.reduce((a, m) => a + (valorSinIvaDeIngreso(m) || 0), 0);
+    d.total = d.lineas.reduce((a, m) => a + (Number(m.valorTotal) || 0), 0);
+    d.sinValor = d.lineas.some(m => m.valorTotal == null);
+  });
+  return docs.sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || new Date(b.registradoEn) - new Date(a.registradoEn));
+}
+function chipSerieEstado(serial, estado){
+  const e = estado[(serial||'').toLowerCase()];
+  let txt = 'sin datos', color = 'var(--text-faint)';
+  if(e){
+    if(e.estado === 'en_stock'){ txt = `en stock · ${(e.bodega||'').replace('Bodega ','')}`; color = 'var(--in)'; }
+    else if(e.estado === 'salido'){ txt = 'vendida / salió'; color = 'var(--out)'; }
+    else if(e.estado === 'baja'){ txt = 'dada de baja'; color = 'var(--warn)'; }
+  }
+  return `<span class="serial-chip" title="${esc(txt)}">${esc(serial)} <span style="color:${color};font-family:var(--sans);font-size:10px;">● ${esc(txt)}</span></span>`;
+}
+function costoUnitarioSinIva(m){
+  const s = valorSinIvaDeIngreso(m);
+  return s != null && Number(m.cantidad) ? s / Number(m.cantidad) : null;
+}
+
+function renderHistorialIngresos(){
+  const h = histEstado();
+  const lineas = ingresosFiltrados();
+  const docs = agruparDocumentos(lineas);
+  const proveedores = [...new Set(state.movimientos.filter(m => m.tipo === 'ingreso').map(proveedorDe))].sort((a,b) => a.localeCompare(b));
+  const unidades = lineas.reduce((a, m) => a + (Number(m.cantidad)||0), 0);
+  const sinIva = lineas.reduce((a, m) => a + (valorSinIvaDeIngreso(m) || 0), 0);
+  const total = lineas.reduce((a, m) => a + (Number(m.valorTotal) || 0), 0);
+  const nProv = new Set(lineas.map(proveedorDe)).size;
+  const varSel = h.varianteId ? findVariante(h.varianteId) : null;
+  const hayFiltros = h.desde || h.hasta || h.proveedor || h.varianteId || h.busqueda;
+
+  const filtros = `
+  <div class="panel">
+    <div class="panel-head"><div class="panel-title">Filtros</div>
+      <div style="margin-left:auto;display:flex;gap:8px;">
+        ${hayFiltros ? `<button class="btn btn-ghost" id="hi-limpiar" style="font-size:12px;padding:6px 10px;">Limpiar filtros</button>` : ''}
+        <button class="btn btn-xls" id="hi-excel" style="font-size:12px;padding:6px 10px;">⬇ Excel</button>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="row-flex">
+        <div class="field" style="flex:0 0 160px;"><label>Desde</label><input type="date" id="hi-desde" value="${esc(h.desde)}"/></div>
+        <div class="field" style="flex:0 0 160px;"><label>Hasta</label><input type="date" id="hi-hasta" value="${esc(h.hasta)}"/></div>
+        <div class="field"><label>Proveedor</label>
+          <input type="text" id="hi-proveedor" list="hi-proveedores" autocomplete="off" placeholder="Todos" value="${esc(h.proveedor)}"/>
+          <datalist id="hi-proveedores">${proveedores.map(p => `<option value="${esc(p)}"></option>`).join('')}</datalist>
+        </div>
+        <div class="field"><label>Producto</label>
+          <input type="text" id="hi-producto" list="hi-productos" autocomplete="off" placeholder="Todos" value="${esc(varSel ? etiquetaVariante(varSel) : '')}"/>
+          <datalist id="hi-productos">${allVariantes().map(x => `<option value="${esc(etiquetaVariante(x))}"></option>`).join('')}</datalist>
+        </div>
+        <div class="field"><label>Buscar (documento, factura, N° de serie)</label><input type="text" id="hi-busqueda" placeholder="Ej: ING-000045, 001-002-…, SN-123" value="${esc(h.busqueda)}"/></div>
+      </div>
+    </div>
+  </div>
+  <div class="grid-cards">
+    <div class="card"><div class="card-label">Documentos de ingreso</div><div class="card-value">${docs.length}</div></div>
+    <div class="card"><div class="card-label">Unidades ingresadas</div><div class="card-value in">${unidades}</div></div>
+    <div class="card"><div class="card-label">Valor sin IVA</div><div class="card-value" style="color:var(--warn)">${formatoMoneda(sinIva)}</div></div>
+    <div class="card"><div class="card-label">Valor con IVA</div><div class="card-value" style="color:var(--warn)">${formatoMoneda(total)}</div></div>
+    <div class="card"><div class="card-label">Proveedores</div><div class="card-value">${nProv}</div></div>
+  </div>
+  <div class="nv-tabs" style="margin-top:16px;">
+    <button class="nv-tab ${h.tab==='documentos'?'active':''}" data-hi-tab="documentos">Documentos <span class="badge-count">${docs.length}</span></button>
+    <button class="nv-tab ${h.tab==='proveedores'?'active':''}" data-hi-tab="proveedores">Por proveedor</button>
+    <button class="nv-tab ${h.tab==='productos'?'active':''}" data-hi-tab="productos">Por producto</button>
+  </div>`;
+
+  let cuerpo = '';
+  if(h.tab === 'proveedores') cuerpo = renderHistPorProveedor(lineas);
+  else if(h.tab === 'productos') cuerpo = h.detalleProducto ? renderHistDetalleProducto(h.detalleProducto) : renderHistPorProducto(lineas);
+  else cuerpo = renderHistDocumentos(docs);
+  return filtros + cuerpo;
+}
+
+function renderHistDocumentos(docs){
+  const h = histEstado();
+  if(docs.length === 0) return `<div class="panel"><div class="panel-body"><div class="empty-state">No hay ingresos con estos filtros.</div></div></div>`;
+  const estado = serialesEstado();
+  const visibles = docs.slice(0, h.limite);
+  return `
+  <div class="panel">
+    <div class="panel-body" style="padding:0;">
+      <table class="hi-tabla">
+        <thead><tr><th style="width:26px"></th><th>Documento</th><th>Fecha</th><th>Proveedor</th><th>Factura</th><th>Bodega</th><th>Productos</th><th>Unid.</th><th style="text-align:right">Sin IVA</th><th style="text-align:right">Total</th></tr></thead>
+        <tbody>
+        ${visibles.map(d => {
+          const abierto = state.seriesAbiertas && state.seriesAbiertas.has('doc:' + d.clave);
+          return `<tr class="hi-doc ${abierto?'abierto':''}" data-hi-doc="${esc(d.clave)}">
+            <td class="mono" style="color:var(--brand)">${abierto?'▾':'▸'}</td>
+            <td class="mono" style="font-weight:700;">${esc(d.doc)}</td>
+            <td class="mono">${esc(fechaDMY(d.fecha))}</td>
+            <td><a class="link-btn" data-hi-prov="${esc(d.proveedor)}">${esc(d.proveedor)}</a></td>
+            <td class="mono" style="font-size:12px;">${esc(d.factura||'—')}</td>
+            <td><span class="tag ${bodegaTagClass(d.bodega)}">${esc(d.bodega||'')}</span></td>
+            <td style="font-size:12.5px;">${d.lineas.length === 1 ? esc((findVariante(d.lineas[0].varianteId)||{}).itemNombre || '—') : d.lineas.length + ' productos'}</td>
+            <td class="mono">${d.unidades}</td>
+            <td class="mono" style="text-align:right">${d.sinValor && !d.sinIva ? '—' : formatoMoneda(d.sinIva)}</td>
+            <td class="mono" style="text-align:right;font-weight:700;">${d.sinValor && !d.total ? '—' : formatoMoneda(d.total)}</td>
+          </tr>
+          ${abierto ? `<tr class="hi-detalle"><td></td><td colspan="9">
+            <div style="font-size:12px;color:var(--text-faint);margin-bottom:6px;">Registrado por ${esc(d.usuario||'—')}${d.operador?' · operador '+esc(d.operador):''}</div>
+            <table class="hi-sub">
+              <thead><tr><th>Producto</th><th>Cant.</th><th style="text-align:right">Costo unit.</th><th style="text-align:right">Sin IVA</th><th style="text-align:right">Total</th><th>Series y estado actual</th><th></th></tr></thead>
+              <tbody>${d.lineas.map(m => { const v = findVariante(m.varianteId); return `<tr>
+                <td>${v ? `<a class="link-btn" data-hi-producto="${m.varianteId}">${esc(v.itemNombre)}</a> <span style="color:var(--text-faint);font-size:12px;">— ${esc(v.descripcion)}</span><div class="mono" style="font-size:11px;color:var(--text-faint);">${esc(v.sku)}</div>` : '(producto eliminado)'}</td>
+                <td class="mono">${m.cantidad}</td>
+                <td class="mono" style="text-align:right">${m.valorUnitario!=null ? formatoMoneda(m.valorUnitario) : '—'}${m.iva==='si' ? '<div style="font-size:10px;color:var(--text-faint)">+IVA</div>' : ''}</td>
+                <td class="mono" style="text-align:right">${valorSinIvaDeIngreso(m)!=null ? formatoMoneda(valorSinIvaDeIngreso(m)) : '—'}</td>
+                <td class="mono" style="text-align:right">${m.valorTotal!=null ? formatoMoneda(m.valorTotal) : '—'}</td>
+                <td><div style="display:flex;flex-wrap:wrap;gap:4px;">${(m.numerosSerie||[]).length ? m.numerosSerie.map(sr => chipSerieEstado(sr, estado)).join('') : '<span style="color:var(--text-faint);font-size:12px;">sin serie</span>'}</div></td>
+                <td style="white-space:nowrap"><button class="link-btn" data-edit-mov="${m.id}">Editar</button></td>
+              </tr>`; }).join('')}</tbody>
+            </table>
+            ${d.lineas.some(m => m.notas) ? `<div style="font-size:12px;color:var(--text-dim);margin-top:6px;">Notas: ${d.lineas.filter(m=>m.notas).map(m=>esc(m.notas)).join(' · ')}</div>` : ''}
+          </td></tr>` : ''}`;
+        }).join('')}
+        </tbody>
+      </table>
+      ${docs.length > visibles.length ? `<div style="padding:12px 18px;"><button class="btn btn-ghost" id="hi-mas">Mostrar más (${docs.length - visibles.length} restantes)</button></div>` : ''}
+    </div>
+  </div>`;
+}
+
+function renderHistPorProveedor(lineas){
+  const grupos = new Map();
+  for(const m of lineas){
+    const p = proveedorDe(m);
+    if(!grupos.has(p)) grupos.set(p, { proveedor: p, docs: new Set(), unidades: 0, sinIva: 0, total: 0, ultima: '', productos: new Set() });
+    const g = grupos.get(p);
+    g.docs.add(m.docNumero || m.id); g.unidades += Number(m.cantidad)||0;
+    g.sinIva += valorSinIvaDeIngreso(m) || 0; g.total += Number(m.valorTotal) || 0;
+    if((m.fecha||'') > g.ultima) g.ultima = m.fecha; g.productos.add(m.varianteId);
+  }
+  const lista = [...grupos.values()].sort((a, b) => b.total - a.total || a.proveedor.localeCompare(b.proveedor));
+  if(lista.length === 0) return `<div class="panel"><div class="panel-body"><div class="empty-state">No hay ingresos con estos filtros.</div></div></div>`;
+  return `
+  <div class="panel"><div class="panel-body" style="padding:0;">
+    <table>
+      <thead><tr><th>Proveedor</th><th>Documentos</th><th>Productos distintos</th><th>Unidades</th><th style="text-align:right">Sin IVA</th><th style="text-align:right">Total</th><th>Último ingreso</th><th></th></tr></thead>
+      <tbody>${lista.map(g => `<tr>
+        <td style="font-weight:600;">${esc(g.proveedor)}</td>
+        <td class="mono">${g.docs.size}</td>
+        <td class="mono">${g.productos.size}</td>
+        <td class="mono">${g.unidades}</td>
+        <td class="mono" style="text-align:right">${formatoMoneda(g.sinIva)}</td>
+        <td class="mono" style="text-align:right;font-weight:700;">${formatoMoneda(g.total)}</td>
+        <td class="mono">${esc(fechaDMY(g.ultima))}</td>
+        <td><button class="link-btn" data-hi-prov="${esc(g.proveedor)}">Ver ingresos →</button></td>
+      </tr>`).join('')}</tbody>
+    </table>
+  </div></div>`;
+}
+
+function resumenProducto(lineasProd){
+  const unidades = lineasProd.reduce((a, m) => a + (Number(m.cantidad)||0), 0);
+  const conCosto = lineasProd.filter(m => costoUnitarioSinIva(m) != null);
+  const unidCosto = conCosto.reduce((a, m) => a + Number(m.cantidad), 0);
+  const prom = unidCosto ? conCosto.reduce((a, m) => a + (valorSinIvaDeIngreso(m)||0), 0) / unidCosto : null;
+  const ordenados = [...lineasProd].sort((a, b) => (b.fecha||'').localeCompare(a.fecha||'') || new Date(b.registradoEn) - new Date(a.registradoEn));
+  const ultimoConCosto = ordenados.find(m => costoUnitarioSinIva(m) != null);
+  const costos = conCosto.map(costoUnitarioSinIva);
+  return {
+    unidades, ingresos: new Set(lineasProd.map(m => m.docNumero || m.id)).size, prom,
+    ultimo: ultimoConCosto ? costoUnitarioSinIva(ultimoConCosto) : null,
+    min: costos.length ? Math.min(...costos) : null, max: costos.length ? Math.max(...costos) : null,
+    ultimaFecha: ordenados[0] ? ordenados[0].fecha : '', ultimoProveedor: ordenados[0] ? proveedorDe(ordenados[0]) : '',
+    sinIva: lineasProd.reduce((a, m) => a + (valorSinIvaDeIngreso(m) || 0), 0),
+  };
+}
+
+function renderHistPorProducto(lineas){
+  const grupos = new Map();
+  for(const m of lineas){ if(!grupos.has(m.varianteId)) grupos.set(m.varianteId, []); grupos.get(m.varianteId).push(m); }
+  const lista = [...grupos.entries()].map(([vid, ls]) => ({ vid, v: findVariante(vid), r: resumenProducto(ls) }))
+    .sort((a, b) => b.r.sinIva - a.r.sinIva);
+  if(lista.length === 0) return `<div class="panel"><div class="panel-body"><div class="empty-state">No hay ingresos con estos filtros.</div></div></div>`;
+  const f = x => x != null ? formatoMoneda(x) : '—';
+  return `
+  <div class="panel"><div class="panel-body" style="padding:0;">
+    <table>
+      <thead><tr><th>Producto</th><th>Ingresos</th><th>Unidades</th><th style="text-align:right">Costo promedio</th><th style="text-align:right">Último costo</th><th style="text-align:right">Mín.</th><th style="text-align:right">Máx.</th><th style="text-align:right">Total sin IVA</th><th>Último proveedor</th><th></th></tr></thead>
+      <tbody>${lista.map(x => `<tr>
+        <td>${x.v ? `<b>${esc(x.v.itemNombre)}</b> <span style="color:var(--text-faint);font-size:12px;">— ${esc(x.v.descripcion)}</span><div class="mono" style="font-size:11px;color:var(--text-faint);">${esc(x.v.sku)}</div>` : '(producto eliminado)'}</td>
+        <td class="mono">${x.r.ingresos}</td>
+        <td class="mono">${x.r.unidades}</td>
+        <td class="mono" style="text-align:right">${f(x.r.prom)}</td>
+        <td class="mono" style="text-align:right">${f(x.r.ultimo)}</td>
+        <td class="mono" style="text-align:right;color:var(--text-dim)">${f(x.r.min)}</td>
+        <td class="mono" style="text-align:right;color:var(--text-dim)">${f(x.r.max)}</td>
+        <td class="mono" style="text-align:right;font-weight:700;">${formatoMoneda(x.r.sinIva)}</td>
+        <td style="font-size:12.5px;">${esc(x.r.ultimoProveedor)}<div class="mono" style="font-size:11px;color:var(--text-faint)">${esc(fechaDMY(x.r.ultimaFecha))}</div></td>
+        <td><button class="link-btn" data-hi-producto="${x.vid}">Ver historial →</button></td>
+      </tr>`).join('')}</tbody>
+    </table>
+    <div style="padding:10px 18px;font-size:11.5px;color:var(--text-faint);">Costos por unidad sin IVA. El costo promedio está ponderado por la cantidad de cada ingreso.</div>
+  </div></div>`;
+}
+
+function renderHistDetalleProducto(vid){
+  const v = findVariante(vid);
+  const h = histEstado();
+  const lineas = ingresosFiltrados().filter(m => m.varianteId === vid)
+    .sort((a, b) => (b.fecha||'').localeCompare(a.fecha||'') || new Date(b.registradoEn) - new Date(a.registradoEn));
+  const r = resumenProducto(lineas);
+  const estado = serialesEstado();
+  const series = lineas.flatMap(m => (m.numerosSerie||[]).map(s => ({ s, m })));
+  const cuenta = { en_stock: 0, salido: 0, baja: 0 };
+  series.forEach(x => { const e = estado[x.s.toLowerCase()]; if(e && cuenta[e.estado] != null) cuenta[e.estado]++; });
+  const f = x => x != null ? formatoMoneda(x) : '—';
+  return `
+  <div style="margin-bottom:10px;"><button class="btn btn-ghost" id="hi-volver" style="font-size:12px;padding:6px 10px;">← Volver a todos los productos</button></div>
+  <div class="panel">
+    <div class="panel-head"><div class="panel-title" style="text-transform:none;">${v ? `${esc(v.itemNombre)} <span style="color:var(--text-faint);font-weight:500;">— ${esc(v.descripcion)} · <span class="mono">${esc(v.sku)}</span></span>` : 'Producto'}</div></div>
+    <div class="panel-body">
+      <div class="grid-cards" style="margin:0;">
+        <div class="card"><div class="card-label">Unidades ingresadas</div><div class="card-value in">${r.unidades}</div></div>
+        <div class="card"><div class="card-label">Costo promedio</div><div class="card-value" style="font-size:20px;">${f(r.prom)}</div></div>
+        <div class="card"><div class="card-label">Último costo</div><div class="card-value" style="font-size:20px;">${f(r.ultimo)}</div></div>
+        <div class="card"><div class="card-label">Rango de costo</div><div class="card-value" style="font-size:16px;">${f(r.min)} – ${f(r.max)}</div></div>
+        <div class="card"><div class="card-label">Series: en stock / vendidas / baja</div><div class="card-value" style="font-size:20px;"><span class="in">${cuenta.en_stock}</span> / <span class="out">${cuenta.salido}</span> / <span style="color:var(--warn)">${cuenta.baja}</span></div></div>
+      </div>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><div class="panel-title">Ingresos de este producto <span class="badge-count">${lineas.length}</span></div></div>
+    <div class="panel-body" style="padding:0;">
+      ${lineas.length === 0 ? `<div class="empty-state" style="padding:18px;">No hay ingresos de este producto con los filtros actuales.</div>` : `
+      <table>
+        <thead><tr><th>Fecha</th><th>Documento</th><th>Proveedor</th><th>Factura</th><th>Bodega</th><th>Cant.</th><th style="text-align:right">Costo unit.</th><th style="text-align:right">Total</th><th>Series y estado actual</th></tr></thead>
+        <tbody>${lineas.map(m => `<tr>
+          <td class="mono">${esc(fechaDMY(m.fecha))}</td>
+          <td class="mono">${esc(m.docNumero||'—')}</td>
+          <td>${esc(proveedorDe(m))}</td>
+          <td class="mono" style="font-size:12px;">${esc(m.factura||'—')}</td>
+          <td><span class="tag ${bodegaTagClass(m.bodega)}">${esc(m.bodega||'')}</span></td>
+          <td class="mono">${m.cantidad}</td>
+          <td class="mono" style="text-align:right">${m.valorUnitario!=null ? formatoMoneda(m.valorUnitario) : '—'}${m.iva==='si' ? '<div style="font-size:10px;color:var(--text-faint)">+IVA</div>' : ''}</td>
+          <td class="mono" style="text-align:right">${m.valorTotal!=null ? formatoMoneda(m.valorTotal) : '—'}</td>
+          <td><div style="display:flex;flex-wrap:wrap;gap:4px;max-width:420px;">${(m.numerosSerie||[]).length ? m.numerosSerie.map(sr => chipSerieEstado(sr, estado)).join('') : '<span style="color:var(--text-faint);font-size:12px;">sin serie</span>'}</div></td>
+        </tr>`).join('')}</tbody>
+      </table>`}
+    </div>
+  </div>`;
+}
+
+function bindHistorialIngresos(){
+  const h = histEstado();
+  const redibujar = (focoId) => {
+    const c = document.getElementById('content'); const y = c ? c.scrollTop : 0;
+    render();
+    const c2 = document.getElementById('content'); if(c2) c2.scrollTop = y;
+    if(focoId){ const el = document.getElementById(focoId); if(el){ el.focus(); if(el.setSelectionRange && el.type === 'text') el.setSelectionRange(el.value.length, el.value.length); } }
+  };
+  document.querySelectorAll('[data-hi-tab]').forEach(b => b.onclick = () => { h.tab = b.getAttribute('data-hi-tab'); h.detalleProducto = ''; redibujar(); });
+  const desde = document.getElementById('hi-desde'); if(desde) desde.onchange = () => { h.desde = desde.value; redibujar(); };
+  const hasta = document.getElementById('hi-hasta'); if(hasta) hasta.onchange = () => { h.hasta = hasta.value; redibujar(); };
+  const busq = document.getElementById('hi-busqueda');
+  if(busq) busq.oninput = () => { h.busqueda = busq.value; h.limite = 60; redibujar('hi-busqueda'); };
+  const prov = document.getElementById('hi-proveedor');
+  if(prov){
+    const aplicar = () => {
+      const opciones = [...document.querySelectorAll('#hi-proveedores option')].map(o => o.value);
+      if(prov.value === '' || opciones.includes(prov.value)){ h.proveedor = prov.value; h.limite = 60; redibujar(); }
+    };
+    prov.addEventListener('change', aplicar);
+    prov.addEventListener('input', () => { if(prov.value === '' || [...document.querySelectorAll('#hi-proveedores option')].some(o => o.value === prov.value)) aplicar(); });
+  }
+  const prod = document.getElementById('hi-producto');
+  if(prod){
+    const aplicar = () => {
+      if(prod.value === ''){ h.varianteId = ''; redibujar(); return; }
+      const v = allVariantes().find(x => etiquetaVariante(x) === prod.value);
+      if(v){ h.varianteId = v.id; h.limite = 60; redibujar(); }
+    };
+    prod.addEventListener('change', aplicar);
+    prod.addEventListener('input', () => { if(prod.value === '' || allVariantes().some(x => etiquetaVariante(x) === prod.value)) aplicar(); });
+  }
+  const limpiar = document.getElementById('hi-limpiar');
+  if(limpiar) limpiar.onclick = () => { Object.assign(h, { desde: '', hasta: '', proveedor: '', varianteId: '', busqueda: '', limite: 60 }); redibujar(); };
+  document.querySelectorAll('tr[data-hi-doc]').forEach(tr => tr.onclick = (ev) => {
+    if(ev.target.closest('a, button')) return;
+    if(!state.seriesAbiertas) state.seriesAbiertas = new Set();
+    const k = 'doc:' + tr.getAttribute('data-hi-doc');
+    if(state.seriesAbiertas.has(k)) state.seriesAbiertas.delete(k); else state.seriesAbiertas.add(k);
+    redibujar();
+  });
+  document.querySelectorAll('[data-hi-prov]').forEach(a => a.onclick = (ev) => {
+    ev.stopPropagation();
+    h.proveedor = a.getAttribute('data-hi-prov'); h.tab = 'documentos'; h.detalleProducto = ''; h.limite = 60; redibujar();
+  });
+  document.querySelectorAll('[data-hi-producto]').forEach(a => a.onclick = (ev) => {
+    ev.stopPropagation();
+    h.tab = 'productos'; h.detalleProducto = a.getAttribute('data-hi-producto'); redibujar();
+    const c = document.getElementById('content'); if(c) c.scrollTop = 0;
+  });
+  const volver = document.getElementById('hi-volver'); if(volver) volver.onclick = () => { h.detalleProducto = ''; redibujar(); };
+  const mas = document.getElementById('hi-mas'); if(mas) mas.onclick = () => { h.limite += 60; redibujar(); };
+  const xls = document.getElementById('hi-excel'); if(xls) xls.onclick = exportarHistorialIngresosExcel;
+  bindBotonesEditarMov();
+}
+
+function exportarHistorialIngresosExcel(){
+  const lineas = ingresosFiltrados().sort((a, b) => (b.fecha||'').localeCompare(a.fecha||''));
+  const estado = serialesEstado();
+  const detalle = lineas.map(m => {
+    const v = findVariante(m.varianteId);
+    return {
+      'Documento': m.docNumero || '', 'Fecha': fechaDMY(m.fecha), 'Proveedor': proveedorDe(m), 'Factura': m.factura || '',
+      'Bodega': m.bodega || '', 'Producto': v ? v.itemNombre : '', 'Descripción': v ? v.descripcion : '', 'SKU': v ? v.sku : '',
+      'Cantidad': m.cantidad, 'Costo unitario': m.valorUnitario != null ? m.valorUnitario : '', 'Graba IVA': m.iva === 'si' ? 'Sí' : 'No',
+      'Total sin IVA': valorSinIvaDeIngreso(m) != null ? Math.round(valorSinIvaDeIngreso(m)*100)/100 : '', 'Total con IVA': m.valorTotal != null ? Number(m.valorTotal) : '',
+      'Series': (m.numerosSerie||[]).join(', '), 'Usuario': m.usuario || '', 'Operador': m.operador || '', 'Notas': m.notas || '',
+    };
+  });
+  const series = [];
+  lineas.forEach(m => { const v = findVariante(m.varianteId); (m.numerosSerie||[]).forEach(s => {
+    const e = estado[s.toLowerCase()];
+    series.push({ 'N° de serie': s, 'Producto': v ? v.itemNombre : '', 'SKU': v ? v.sku : '', 'Documento de ingreso': m.docNumero || '',
+      'Fecha de ingreso': fechaDMY(m.fecha), 'Proveedor': proveedorDe(m), 'Costo unitario': m.valorUnitario != null ? m.valorUnitario : '',
+      'Estado actual': !e ? '' : e.estado === 'en_stock' ? 'En stock' : e.estado === 'salido' ? 'Vendida / salió' : e.estado === 'baja' ? 'Dada de baja' : e.estado,
+      'Bodega actual': e && e.estado === 'en_stock' ? e.bodega : '' });
+  }); });
+  descargarExcelMultiHoja([{ nombre: 'Ingresos', filas: detalle }, { nombre: 'Series', filas: series }], `historial_ingresos_${todayStr()}.xlsx`);
 }
 
 /* ================= INIT ================= */
